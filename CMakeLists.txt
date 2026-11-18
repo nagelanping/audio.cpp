@@ -1562,9 +1562,7 @@ audiocpp_add_model(pocket_tts
         src/models/pocket_tts/assets.cpp
         src/models/pocket_tts/backend_weights.cpp
         src/models/pocket_tts/acoustic_model.cpp
-        src/models/pocket_tts/audio_decoder.cpp
         src/models/pocket_tts/flow_lm.cpp
-        src/models/pocket_tts/mimi_decoder.cpp
         src/models/pocket_tts/mimi_encoder.cpp
         src/models/pocket_tts/text_conditioner.cpp
         src/models/pocket_tts/voice_state_assets.cpp
@@ -4608,6 +4606,9 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
 
         add_engine_unittest(text_normalization_test tests/unittests/test_text_normalization.cpp)
         add_test(NAME text_normalization_test COMMAND text_normalization_test)
+
+        add_engine_unittest(chinese_variant_test tests/unittests/test_chinese_variant.cpp)
+        add_test(NAME chinese_variant_test COMMAND chinese_variant_test)
 
         if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
             add_engine_unittest(crisperwhisper_transcript_alignment_test
