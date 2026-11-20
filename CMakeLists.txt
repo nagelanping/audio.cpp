@@ -1869,6 +1869,7 @@ audiocpp_add_model(fish_drama3
         src/community_models/fish_drama3/generator.cpp
         src/community_models/fish_drama3/loader.cpp
         src/community_models/fish_drama3/prompt.cpp
+        src/community_models/fish_drama3/reference_cache.cpp
         src/community_models/fish_drama3/session.cpp
         src/community_models/fish_drama3/tokenizer_text.cpp
         src/community_models/fish_drama3/tower.cpp
@@ -2521,6 +2522,25 @@ audiocpp_add_model(citrinet_asr
         engine/models/citrinet_asr/session.h
     LOADERS
         engine::models::citrinet_asr::make_citrinet_asr_loader
+)
+
+# granite_speech5 must precede granite5asr: granite5asr's can_load also
+# matches model_type "granite_speech", so registration order decides native
+# auto-detect between the TurboCTC checkpoint and this conditional-generation
+# checkpoint (this loader's triple check rejects TurboCTC snapshots).
+audiocpp_add_model(granite_speech5
+    SOURCES
+        src/community_models/granite_speech5/assets.cpp
+        src/community_models/granite_speech5/frontend.cpp
+        src/community_models/granite_speech5/encoder.cpp
+        src/community_models/granite_speech5/projector.cpp
+        src/community_models/granite_speech5/decoder.cpp
+        src/community_models/granite_speech5/prompt.cpp
+        src/community_models/granite_speech5/session.cpp
+    INCLUDES
+        engine/community_models/granite_speech5/session.h
+    LOADERS
+        engine::community_models::granite_speech5::make_granite_speech5_loader
 )
 
 audiocpp_add_model(granite5asr
@@ -4296,6 +4316,24 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
         add_test(NAME granite5asr_ctc_timestamps_test COMMAND granite5asr_ctc_timestamps_test)
     endif()
 
+    if (ENGINE_BUILD_MODEL_TESTS AND granite_speech5 IN_LIST AUDIOCPP_LINKED_MODELS)
+        add_library(granite_speech5_test_impl STATIC
+            $<TARGET_OBJECTS:engine_model_granite_speech5>)
+        target_link_libraries(granite_speech5_test_impl PUBLIC engine_runtime ggml)
+        foreach(stage b1 b2 c1 c2 d f)
+            set(test_name granite_speech5_${stage}_units_test)
+            add_executable(${test_name}
+                tests/granite_speech5/test_granite_speech5_${stage}_units.cpp)
+            target_link_libraries(${test_name} PRIVATE granite_speech5_test_impl)
+            target_include_directories(${test_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests)
+            target_compile_definitions(${test_name} PRIVATE AUDIOCPP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+            add_test(NAME ${test_name} COMMAND ${test_name})
+        endforeach()
+        add_executable(granite_speech5_parity_probe
+            tests/granite_speech5/granite_speech5_parity_probe.cpp)
+        target_link_libraries(granite_speech5_parity_probe PRIVATE granite_speech5_test_impl)
+    endif()
+
     if (sense_asr IN_LIST AUDIOCPP_LINKED_MODELS)
         add_engine_unittest(sense_asr_word_timestamps_test tests/sense_asr/test_word_timestamps.cpp)
         target_include_directories(sense_asr_word_timestamps_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests)
@@ -4677,6 +4715,8 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
             add_test(NAME fish_drama3_sampler_test COMMAND fish_drama3_sampler_test --log)
             add_engine_unittest(fish_drama3_expert_quantization_test tests/community_models/fish_drama3/expert_quantization_test.cpp)
             add_test(NAME fish_drama3_expert_quantization_test COMMAND fish_drama3_expert_quantization_test)
+            add_engine_unittest(fish_drama3_reference_cache_test tests/community_models/fish_drama3/reference_cache_test.cpp)
+            add_test(NAME fish_drama3_reference_cache_test COMMAND fish_drama3_reference_cache_test)
             add_engine_unittest(fish_drama3_tokenizer_test tests/community_models/fish_drama3/tokenizer_test.cpp)
             set(AUDIOCPP_DRAMA3_TOKENIZER_DIR "" CACHE PATH "Optional Drama 3 tokenizer sidecars for reference tests")
             if(AUDIOCPP_DRAMA3_TOKENIZER_DIR)
