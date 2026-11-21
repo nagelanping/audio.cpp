@@ -629,6 +629,7 @@ add_library(engine_core OBJECT
     src/framework/modules/streaming_conv_modules.cpp
     src/framework/modules/attention/positional_encoding.cpp
     src/framework/modules/gated_delta_net_module.cpp
+    src/framework/modules/mamba_modules.cpp
     src/framework/modules/feed_forward_modules.cpp
     src/framework/modules/attention/self_attention.cpp
     src/framework/modules/attention/longformer_attention.cpp
@@ -1031,6 +1032,21 @@ audiocpp_add_model(realtime_reuse
         engine/community_models/realtime_reuse/session.h
     LOADERS
         engine::models::realtime_reuse::make_realtime_reuse_loader
+)
+
+audiocpp_add_model(voice_isolator
+    SOURCES
+        src/community_models/voice_isolator/assets.cpp
+        src/community_models/voice_isolator/attention_window.cpp
+        src/community_models/voice_isolator/config.cpp
+        src/community_models/voice_isolator/network.cpp
+        src/community_models/voice_isolator/runtime.cpp
+        src/community_models/voice_isolator/session.cpp
+        src/community_models/voice_isolator/spectral.cpp
+    INCLUDES
+        engine/community_models/voice_isolator/session.h
+    LOADERS
+        engine::models::voice_isolator::make_voice_isolator_loader
 )
 
 audiocpp_add_model(glm_tts
@@ -2333,6 +2349,8 @@ audiocpp_add_model(qwen3_asr
         engine::models::qwen3_asr::make_qwen3_asr_loader
     DEPENDS
         qwen3_forced_aligner
+    OBJECT_LIBRARIES
+        utf8proc_vendor
 )
 
 audiocpp_add_model(confucius4_r2t2
@@ -2353,6 +2371,7 @@ audiocpp_add_model(confucius4_r2t2
 
 audiocpp_add_model(qwen3_forced_aligner
     SOURCES
+        src/models/qwen3_forced_aligner/nagisa_segmenter.cpp
         src/models/qwen3_forced_aligner/processor.cpp
         src/models/qwen3_forced_aligner/session.cpp
         src/models/qwen3_forced_aligner/loader.cpp
@@ -2362,6 +2381,8 @@ audiocpp_add_model(qwen3_forced_aligner
         engine::models::qwen3_forced_aligner::make_qwen3_forced_aligner_loader
     DEPENDS
         qwen3_asr
+    OBJECT_LIBRARIES
+        utf8proc_vendor
 )
 
 audiocpp_add_model(mms_forced_aligner
@@ -2795,6 +2816,18 @@ audiocpp_add_model(soprano_tts
         engine/community_models/soprano_tts/session.h
     LOADERS
         engine::community_models::soprano_tts::make_soprano_tts_loader
+)
+
+audiocpp_add_model(voxmel_tts
+    SOURCES
+        src/models/voxmel_tts/assets.cpp
+        src/models/voxmel_tts/ar.cpp
+        src/models/voxmel_tts/runtime.cpp
+        src/models/voxmel_tts/session.cpp
+    INCLUDES
+        engine/models/voxmel_tts/session.h
+    LOADERS
+        engine::models::voxmel_tts::make_voxmel_tts_loader
 )
 
 audiocpp_add_model(m5_tts
@@ -3856,6 +3889,11 @@ if (ENGINE_BUILD_WARMBENCH)
     add_engine_warmbench(irodori_tts_warm_bench tests/irodori_tts/irodori_tts_warm_bench.cpp)
     add_engine_warmbench(marblenet_vad_warm_bench tests/marblenet_vad/marblenet_vad_warm_bench.cpp)
     add_engine_warmbench(miocodec_warm_bench tests/miocodec/miocodec_warm_bench.cpp)
+    if (voice_isolator IN_LIST AUDIOCPP_LINKED_MODELS)
+        add_engine_warmbench(voice_isolator_warm_bench tests/voice_isolator/voice_isolator_warm_bench.cpp)
+        target_sources(voice_isolator_warm_bench PRIVATE app/cli/args.cpp)
+        target_include_directories(voice_isolator_warm_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    endif()
     add_engine_warmbench(mira_tts_warm_bench tests/mira_tts/mira_tts_warm_bench.cpp)
     add_engine_warmbench(muscriptor_warm_bench tests/muscriptor/muscriptor_warm_bench.cpp)
     add_engine_warmbench(moss_tts_nano_warm_bench tests/moss_tts_nano/moss_tts_nano_warm_bench.cpp)
@@ -3995,6 +4033,12 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
         target_include_directories(tiny_voca_dizione_probe PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src/community_models/tiny_voca/dizione)
         target_link_libraries(tiny_voca_dizione_probe PRIVATE engine_runtime ggml)
+    endif()
+
+    if (ENGINE_BUILD_MODEL_TESTS AND voxmel_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+        add_executable(voxmel_tts_components tests/voxmel_tts/components.cpp app/cli/args.cpp)
+        target_link_libraries(voxmel_tts_components PRIVATE engine_runtime ggml)
+        target_include_directories(voxmel_tts_components PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     endif()
 
     if (ENGINE_BUILD_MODEL_TESTS AND m5_tts IN_LIST AUDIOCPP_LINKED_MODELS)
@@ -4789,6 +4833,8 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
         if (kokoro_tts IN_LIST AUDIOCPP_LINKED_MODELS)
         add_engine_unittest(kokoro_voice_blending_test tests/unittests/test_kokoro_voice_blending.cpp)
         add_test(NAME kokoro_voice_blending_test COMMAND kokoro_voice_blending_test)
+        add_engine_unittest(kokoro_phoneme_rules_test tests/unittests/test_kokoro_phoneme_rules.cpp)
+        add_test(NAME kokoro_phoneme_rules_test COMMAND kokoro_phoneme_rules_test --log)
         endif()
 
         add_engine_unittest(quantize_chunking_test tests/unittests/test_quantize_chunking.cpp)
@@ -5415,6 +5461,16 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
             target_include_directories(pocket_tts_small_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         endif()
 
+        if (voice_isolator IN_LIST AUDIOCPP_LINKED_MODELS)
+            add_engine_unittest(voice_isolator_domain_test tests/voice_isolator/test_domain.cpp)
+            target_include_directories(voice_isolator_domain_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests)
+            add_test(NAME voice_isolator_domain_test COMMAND voice_isolator_domain_test)
+            add_executable(test_voice_isolator_reference tests/voice_isolator/test_reference.cpp app/cli/args.cpp)
+            target_link_libraries(test_voice_isolator_reference PRIVATE engine_runtime ggml)
+            target_include_directories(test_voice_isolator_reference PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests)
+        endif()
+
         if (realtime_reuse IN_LIST AUDIOCPP_LINKED_MODELS)
             add_executable(test_realtime_reuse_streaming tests/realtime_reuse/test_streaming.cpp app/cli/args.cpp)
             target_link_libraries(test_realtime_reuse_streaming PRIVATE engine_runtime ggml)
@@ -5764,8 +5820,11 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
         if (qwen3_forced_aligner IN_LIST AUDIOCPP_LINKED_MODELS)
         add_engine_unittest(qwen3_forced_aligner_processor_test tests/unittests/test_qwen3_forced_aligner_processor.cpp)
         target_sources(qwen3_forced_aligner_processor_test PRIVATE
+            src/models/qwen3_asr/postprocess.cpp
             src/models/qwen3_asr/tokenizer_text.cpp
+            src/models/qwen3_forced_aligner/nagisa_segmenter.cpp
             src/models/qwen3_forced_aligner/processor.cpp)
+        target_link_libraries(qwen3_forced_aligner_processor_test PRIVATE utf8proc_vendor)
         target_include_directories(qwen3_forced_aligner_processor_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests)
         add_test(
             NAME qwen3_forced_aligner_processor_test
