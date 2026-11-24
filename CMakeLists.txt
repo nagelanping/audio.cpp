@@ -552,6 +552,9 @@ add_library(engine_core OBJECT
     src/framework/runtime/session.cpp
     src/framework/runtime/task_vocabulary.cpp
     src/framework/runtime/partial_text.cpp
+    src/framework/chat/history.cpp
+    src/framework/chat/reply.cpp
+    src/framework/chat/session.cpp
     src/framework/runtime/artifacts.cpp
     src/framework/runtime/cache.cpp
     src/framework/runtime/graph_executor.cpp
@@ -1711,6 +1714,16 @@ audiocpp_add_model(moss_voicegen
         engine::models::moss_voicegen::make_moss_voicegen_loader
     DEPENDS
         moss
+)
+
+audiocpp_add_model(dettato
+    SOURCES
+        src/community_models/dettato/assets.cpp src/community_models/dettato/frontend.cpp
+        src/community_models/dettato/transcriber.cpp src/community_models/dettato/note_repair.cpp
+        src/community_models/dettato/grouper.cpp src/community_models/dettato/drums.cpp
+        src/community_models/dettato/gru.cpp src/community_models/dettato/pipeline.cpp src/community_models/dettato/session.cpp
+    INCLUDES engine/community_models/dettato/session.h
+    LOADERS engine::community_models::dettato::make_dettato_loader
 )
 
 audiocpp_add_model(rosvot
@@ -3802,6 +3815,11 @@ if (ENGINE_ENABLE_OPENMP)
 endif()
 
 if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TESTS)
+    if (ENGINE_BUILD_MODEL_TESTS AND "kitten_tts" IN_LIST AUDIOCPP_LINKED_MODELS)
+        add_executable(kitten_tts_mini_parity_test tests/kitten_tts/test_tts2_mini_parity.cpp)
+        target_link_libraries(kitten_tts_mini_parity_test PRIVATE engine_runtime)
+        audiocpp_use_utf8_codepage(kitten_tts_mini_parity_test)
+    endif()
     if (earshot_vad IN_LIST AUDIOCPP_LINKED_MODELS)
         add_executable(earshot_vad_probe tests/earshot_vad/probe.cpp)
         target_link_libraries(earshot_vad_probe PRIVATE engine_runtime ggml)
@@ -3986,6 +4004,15 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
         add_engine_unittest(index_tts2_text_controls_probe tests/index_tts2/text_controls_probe.cpp)
     endif()
 
+    if (ENGINE_BUILD_TESTS AND dettato IN_LIST AUDIOCPP_LINKED_MODELS)
+        add_engine_unittest(dettato_gru_test tests/community_models/dettato/gru_test.cpp)
+        add_test(NAME dettato_gru_test COMMAND dettato_gru_test --log)
+    endif()
+
+    if (ENGINE_BUILD_MODEL_TESTS AND dettato IN_LIST AUDIOCPP_LINKED_MODELS)
+        add_engine_unittest(dettato_components tests/community_models/dettato/components.cpp)
+    endif()
+
     if (ENGINE_BUILD_MODEL_TESTS AND rosvot IN_LIST AUDIOCPP_LINKED_MODELS)
         add_engine_unittest(rosvot_components tests/rosvot/components.cpp)
     endif()
@@ -4009,10 +4036,13 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
         target_include_directories(nemotron_asr_webgpu_rnnt_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests)
     endif()
 
-    if (ENGINE_ENABLE_WEBGPU)
-        # Reuse GGML's CPU-reference operator harness for the opt-in backend.
+    if (ENGINE_ENABLE_WEBGPU OR (ENGINE_BUILD_TESTS AND ENGINE_ENABLE_CUDA))
+        # Reuse GGML's CPU-reference operator harness for opt-in backend paths.
         add_executable(test-backend-ops external/ggml/tests/test-backend-ops.cpp)
         target_link_libraries(test-backend-ops PRIVATE ggml Threads::Threads)
+        if (NOT ENGINE_ENABLE_WEBGPU)
+            set_target_properties(test-backend-ops PROPERTIES EXCLUDE_FROM_ALL TRUE)
+        endif()
     endif()
 
     if (ENGINE_BUILD_TESTS AND tiny_voca IN_LIST AUDIOCPP_LINKED_MODELS)
@@ -4646,6 +4676,9 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
         add_test(NAME audio_chunking_test COMMAND audio_chunking_test)
 
 
+        add_engine_unittest(chat_session_test tests/unittests/test_chat_session.cpp)
+        add_test(NAME chat_session_test COMMAND chat_session_test --log)
+
         add_engine_unittest(partial_text_test tests/unittests/test_partial_text.cpp)
         add_test(NAME partial_text_test COMMAND partial_text_test)
         add_engine_unittest(streaming_audio_test tests/unittests/test_streaming_audio.cpp)
@@ -4983,6 +5016,17 @@ if (ENGINE_BUILD_TESTS OR ENGINE_BUILD_EXTENDED_TESTS OR ENGINE_BUILD_MODEL_TEST
             target_link_libraries(cli_request_options_test PRIVATE OpenMP::OpenMP_CXX)
         endif()
         add_test(NAME cli_request_options_test COMMAND cli_request_options_test)
+
+        if (AUDIOCPP_BUILD_C_API)
+            add_engine_unittest(request_seed_dispatch_test tests/unittests/test_request_seed_dispatch.cpp)
+            target_sources(request_seed_dispatch_test PRIVATE
+                app/workflow/execution.cpp app/workflow/workflow.cpp app/workflow/file_sink.cpp
+                app/recipe/recipe.cpp app/recipe/cli_recipe.cpp
+                app/streaming/streaming.cpp app/streaming/pcm_source.cpp
+                app/cli/args.cpp app/cli/request.cpp app/common/base64.cpp)
+            add_test(NAME request_seed_dispatch_test COMMAND request_seed_dispatch_test)
+        endif()
+
 
         add_engine_unittest(file_sink_json_test tests/unittests/test_file_sink_json.cpp)
         target_sources(file_sink_json_test PRIVATE app/workflow/file_sink.cpp)
