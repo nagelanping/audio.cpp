@@ -25,6 +25,7 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | Inflect Micro v2 | `inflect_v2` | `tts` | [Inflect v2](#inflect-v2) |
 | Irodori-TTS | `irodori_tts` | `tts`, `vdes` | [Irodori-TTS](#irodori-tts) |
 | Kitten TTS 2 | `kitten_tts2` | `tts`, `clon` | [Kitten TTS 2](models/kitten_tts2.md) |
+| kale-tts-1 (tiny, nano) | `kale_tts` | `tts` | [kale-tts-1](models/kale_tts.md) |
 | KittenTTS Mini 0.8 | `kitten_tts` | `tts` | [KittenTTS](models/kitten_tts.md) |
 | Kokoro 82M | `kokoro_tts` | `tts` | [Kokoro 82M](models/kokoro_tts.md) |
 | KugelAudio-0-Open | `kugelaudio` | `tts` | [KugelAudio](models/kugelaudio.md) |
@@ -180,7 +181,7 @@ own S3Gen/HiFT-vocoder loader code for the flow decoder and vocoder half.
 The package is one self-contained, audio.cpp-native GGUF produced by repacking Resemble AI's
 weights (via the third-party `cstr/chatterbox-turbo-GGUF` conversion published for the CrispASR
 project, MIT-relicensed) with
-[`tools/community_models/chatterbox_turbo/repack_chatterbox_turbo_gguf.py`](../tools/community_models/chatterbox_turbo/repack_chatterbox_turbo_gguf.py)
+[`tools/gguf/chatterbox_turbo_repack.py`](../tools/gguf/chatterbox_turbo_repack.py)
 — see that model's community doc for details.
 
 **Current limitations:** only the built-in default voice baked into the package is supported.
@@ -647,13 +648,15 @@ PocketTTS supports built-in voices, voice cloning from reference WAVs, and expor
 
 Use the GGUF package for the desired language. French is available as a distilled six-layer model in BF16 and Q8_0, with packaged voice states such as `cosette`. The `_24l` variants are larger 24-layer, undistilled preview models; French no longer requires the `french_24l` variant.
 
+Greek, including Cypriot Greek, comes from the community fine-tune [myned-ai/pocket-tts-greek](https://huggingface.co/myned-ai/pocket-tts-greek) (CC-BY-4.0), packaged as `pocket_tts_greek_q8_0` and `pocket_tts_greek_bf16` with voice states for its eight curated voices (`athina`, `eleni`, `giorgos`, `katerina`, `kostas`, `nikos`, `sophia`, `spyros`; `giorgos` and `sophia` are Cypriot). The GGUFs embed the model's `greek.yaml` as `config.yaml`, which sets temperature 0.3 and keeps `;`, the Greek question mark, at the end of a prompt instead of replacing it with a period. A Greek GGUF converted without that config falls back to the English defaults. The English voice states do not work with this model; clone any other clean recording instead.
+
 | Field | Value |
 |---|---|
 | Family | `pocket_tts` |
 | Model directory | `models/pocket-tts` |
 | Tasks | `tts`, `clon` |
 | Modes | `offline`, `streaming` |
-| Languages | `english`, `french`, `german`, `italian`, `portuguese`, `spanish` |
+| Languages | `english`, `french`, `german`, `italian`, `portuguese`, `spanish`, `greek` (community) |
 | Voice input | Built-in voice id or reference WAV |
 | Built-in voices | Voice ids depend on the downloaded language package; `alba` is used by the examples |
 
@@ -670,6 +673,15 @@ audiocpp_cli --task tts --family pocket_tts \
   --model models/PocketTTS-GGUF/french/pocket-tts-french-q8_0.gguf \
   --backend cuda --text "Bonjour, bienvenue dans notre bibliotheque." \
   --voice-id cosette --out french.wav
+```
+
+Greek preset voice:
+
+```bash
+audiocpp_cli --task tts --family pocket_tts \
+  --model models/PocketTTS-GGUF/greek/pocket-tts-greek-q8_0.gguf \
+  --backend cuda --text "Καλημέρα σας! Θέλετε να κλείσουμε ένα ραντεβού για αύριο;" \
+  --voice-id eleni --out greek.wav
 ```
 
 Voice clone:
