@@ -333,6 +333,12 @@ add_test(NAME moss_tts_v15_text_normalization_regressions
 add_engine_test(moss_ttsd_speakers_test tests/unittests/test_moss_ttsd_speakers.cpp)
 target_link_libraries(moss_ttsd_speakers_test PRIVATE engine_model_moss_ttsd)
 
+# Synthetic frontend, tokenizer, runtime and session checks (NeMo Conformer-CTC)
+if (nemo_conformer_ctc IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(nemo_conformer_ctc_test tests/nemo_conformer_ctc/test_nemo_conformer_ctc.cpp)
+    target_compile_definitions(nemo_conformer_ctc_test PRIVATE ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+
 # Streaming frame scheduling and frontend state (Nemotron Diarization)
 if (nemotron_3_diar IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(nemotron_3_diar_streaming_test tests/nemotron_3_diar/streaming_schedule_test.cpp)
@@ -390,6 +396,14 @@ if (pocket_tts IN_LIST AUDIOCPP_LINKED_MODELS)
         ENGINE_TEST_ASSET_ROOT="${ENGINE_UNITTEST_ASSET_ROOT}"
     )
     add_engine_test(pocket_tts_text_prompt_test tests/unittests/test_pocket_tts_text_prompt.cpp)
+endif()
+
+# Text chunking (PocketTTS Small)
+if (pocket_tts_small IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(pocket_tts_small_text_chunking_test tests/pocket_tts_small/test_text_chunking.cpp)
+    target_compile_definitions(pocket_tts_small_text_chunking_test PRIVATE
+        ENGINE_TEST_ASSET_ROOT="${ENGINE_UNITTEST_ASSET_ROOT}"
+    )
 endif()
 
 # prepared_graph
@@ -472,6 +486,16 @@ if (WIN32)
 endif()
 add_test(NAME server_parallel_lifecycle_test COMMAND server_parallel_lifecycle_test)
 set_tests_properties(server_parallel_lifecycle_test PROPERTIES TIMEOUT 90)
+add_engine_test(server_pcm16_encode_test tests/unittests/test_server_pcm16_encode.cpp)
+target_sources(server_pcm16_encode_test PRIVATE ${server_selection_sources})
+target_include_directories(server_pcm16_encode_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_pcm16_encode_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_pcm16_encode_test PRIVATE ws2_32)
+endif()
 add_executable(server_runtime_selection_test
     tests/unittests/test_server_runtime_selection.cpp ${server_selection_sources})
 target_include_directories(server_runtime_selection_test PRIVATE
@@ -530,6 +554,9 @@ endif()
 
 # streaming_audio
 add_engine_test(streaming_audio_test tests/unittests/test_streaming_audio.cpp)
+
+# streaming_linear_resampler
+add_engine_test(streaming_linear_resampler_test tests/unittests/test_streaming_linear_resampler.cpp)
 
 # subtitle_formatter
 add_engine_test(subtitle_formatter_test tests/unittests/test_subtitle_formatter.cpp)

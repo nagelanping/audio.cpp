@@ -11,6 +11,12 @@ if (neutts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_include_directories(fsq_codec_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
+# talkinghead
+if (talkinghead IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(talkinghead_components tests/talkinghead/components.cpp)
+    add_engine_test_target(talkinghead_gestures_test tests/talkinghead/gestures.cpp)
+endif()
+
 # ace_step
 if (ace_step IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(ace_step_reference_audio_test tests/ace_step/reference_audio.cpp --log)
@@ -169,6 +175,12 @@ add_engine_test(decoder_packed_projection_test tests/unittests/test_decoder_pack
 # dettato
 if (dettato IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(dettato_components tests/dettato/components.cpp)
+endif()
+
+# ditto
+if (ditto IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(ditto_components tests/ditto/components.cpp)
+    add_engine_test_target(ditto_session_test tests/ditto/session_test.cpp)
 endif()
 
 # dots_tts
@@ -1030,6 +1042,26 @@ if (outetts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_sources(outetts_generation_budget_test PRIVATE src/community_models/outetts/tokenizer.cpp)
 endif()
 
+# gigaam_asr
+if (gigaam_asr IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(gigaam_asr_streaming_session_test tests/gigaam_asr/test_streaming_session.cpp)
+    target_compile_definitions(gigaam_asr_streaming_session_test PRIVATE
+        ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(gigaam_asr_streaming_session_test PROPERTIES
+        SKIP_RETURN_CODE 125
+        TIMEOUT 300
+    )
+    add_engine_test(gigaam_asr_multilingual_v2_session_test tests/gigaam_asr/test_multilingual_v2_session.cpp)
+    target_compile_definitions(gigaam_asr_multilingual_v2_session_test PRIVATE
+        ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(gigaam_asr_multilingual_v2_session_test PROPERTIES
+        SKIP_RETURN_CODE 125
+        TIMEOUT 300
+    )
+endif()
+
 # parakeet_tdt
 add_engine_test(parakeet_golden_transcription_test tests/parakeet_tdt/test_golden_transcription.cpp)
 target_compile_definitions(parakeet_golden_transcription_test PRIVATE
@@ -1124,6 +1156,15 @@ if (reuse IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(test_reuse_scan tests/reuse/test_scan.cpp app/cli/args.cpp)
     target_link_libraries(test_reuse_scan PRIVATE engine_runtime ggml)
     target_include_directories(test_reuse_scan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
+
+# reverb
+if (reverb IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(reverb_rules_test tests/reverb/test_rules.cpp)
+    audiocpp_use_utf8_codepage(reverb_rules_test)
+    # Frontend parity against reverb_tts.text/audio; driven by tests/reverb/check_frontend.py.
+    add_engine_test_target(reverb_frontend_probe tests/reverb/frontend_probe.cpp)
+    audiocpp_use_utf8_codepage(reverb_frontend_probe)
 endif()
 
 # rknn_sidecar

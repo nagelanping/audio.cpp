@@ -141,6 +141,17 @@ option(ENGINE_HIP_STRIX_HALO_OPTIMIZATIONS
 # converted offline on x86 with rknn-toolkit2.
 option(ENGINE_ENABLE_RKNN "Build the Rockchip NPU (librknnrt) decoder path" OFF)
 option(ENGINE_ENABLE_NEON "Build opt-in NEON library and native model paths" OFF)
+set(ENGINE_ANE_SUPPORTED OFF)
+if (APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    if ("arm64" IN_LIST CMAKE_OSX_ARCHITECTURES OR
+        (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$"))
+        set(ENGINE_ANE_SUPPORTED ON)
+    endif()
+endif()
+option(ENGINE_ENABLE_ANE "Build private Apple Neural Engine support" ${ENGINE_ANE_SUPPORTED})
+if (ENGINE_ENABLE_ANE AND NOT ENGINE_ANE_SUPPORTED)
+    message(FATAL_ERROR "ENGINE_ENABLE_ANE requires arm64 macOS")
+endif()
 set(ENGINE_RKNN_INCLUDE_DIR "" CACHE PATH "Directory containing rknn_api.h (empty = use the system include path)")
 set(ENGINE_RKNN_LIBRARY "rknnrt" CACHE STRING "librknnrt to link (path or library name)")
 option(ENGINE_ENABLE_NATIVE_CPU "Build ggml CPU kernels with native host ISA flags" ${ENGINE_DEFAULT_ENABLE_NATIVE_CPU})
@@ -1203,6 +1214,7 @@ audiocpp_add_model(parakeet_tdt
         src/community_models/parakeet_tdt/session.cpp
         src/community_models/parakeet_tdt/encoder.cpp
         src/community_models/parakeet_tdt/decoder.cpp
+        src/community_models/parakeet_tdt/frame_cleaner.cpp
         src/community_models/parakeet_tdt/kda_predictor.cpp
         src/community_models/parakeet_tdt/hotwords.cpp
         src/community_models/parakeet_tdt/phonon_streaming.cpp
@@ -1215,10 +1227,12 @@ audiocpp_add_model(parakeet_tdt
         engine::community_models::parakeet_tdt::make_phonon2_asr_loader
         engine::community_models::parakeet_tdt::make_underdog_bark3_loader
         engine::community_models::parakeet_tdt::make_haas_asr_loader
+        engine::community_models::parakeet_tdt::make_fluid_speech_loader
     ALIASES
         phonon2_asr
         underdog_bark3
         haas_asr
+        fluid_speech
 )
 
 audiocpp_add_model(personaplex
@@ -1344,6 +1358,16 @@ audiocpp_add_model(kitten_tts2
 if (ENGINE_ENABLE_NEON)
     target_sources(engine_model_kitten_tts2 PRIVATE src/community_models/kitten_tts2/neon_vocoder.cpp)
 endif()
+
+audiocpp_add_model(reverb
+    SOURCES
+        src/community_models/reverb/frontend.cpp
+        src/community_models/reverb/generator.cpp
+        src/community_models/reverb/session.cpp
+    INCLUDES engine/community_models/reverb/session.h
+    LOADERS engine::community_models::reverb::make_reverb_loader
+    DEPENDS omnivoice
+    OBJECT_LIBRARIES utf8proc_vendor)
 
 audiocpp_add_model(kitten_tts
     SOURCES
@@ -1597,6 +1621,21 @@ audiocpp_add_model(echo_tts
         engine::models::echo_tts::make_echo_tts_loader
 )
 
+audiocpp_add_model(nemo_conformer_ctc
+    SOURCES
+        src/community_models/nemo_conformer_ctc/assets.cpp
+        src/community_models/nemo_conformer_ctc/frontend.cpp
+        src/community_models/nemo_conformer_ctc/runtime.cpp
+        src/community_models/nemo_conformer_ctc/session.cpp
+    INCLUDES
+        engine/community_models/nemo_conformer_ctc/assets.h
+        engine/community_models/nemo_conformer_ctc/frontend.h
+        engine/community_models/nemo_conformer_ctc/runtime.h
+        engine/community_models/nemo_conformer_ctc/session.h
+    LOADERS
+        engine::community_models::nemo_conformer_ctc::make_nemo_conformer_ctc_loader
+)
+
 if (MSVC)
     set_source_files_properties(
         src/community_models/inflect_v2/frontend.cpp
@@ -1750,11 +1789,63 @@ audiocpp_add_model(dettato
     LOADERS engine::community_models::dettato::make_dettato_loader
 )
 
+audiocpp_add_model(talkinghead
+    SOURCES src/community_models/talkinghead/assets.cpp src/community_models/talkinghead/audio_encoder.cpp
+        src/community_models/talkinghead/lmdm.cpp src/community_models/talkinghead/portrait.cpp
+        src/community_models/talkinghead/motion_extractor.cpp
+        src/community_models/talkinghead/gestures.cpp
+        src/community_models/talkinghead/pipeline.cpp src/community_models/talkinghead/session.cpp
+    INCLUDES engine/community_models/talkinghead/session.h
+    LOADERS engine::community_models::talkinghead::make_talkinghead_loader
+)
+
+if (TARGET engine_model_talkinghead AND ENGINE_ENABLE_CUDA AND GGML_CUDA_CUDNN_CONV2D AND GGML_CUDA_CUDNN_CONV3D)
+    target_compile_definitions(engine_model_talkinghead PRIVATE ENGINE_TALKINGHEAD_CUDNN=1)
+endif()
+if (TARGET engine_model_talkinghead AND ENGINE_ENABLE_ANE AND ENGINE_ENABLE_METAL)
+    # Embed the shader source so installed binaries need no external Metal files.
+    set(TALKINGHEAD_WARP_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/community_models/talkinghead/ane/warp.metal")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TALKINGHEAD_WARP_SOURCE}")
+    file(READ "${TALKINGHEAD_WARP_SOURCE}" TALKINGHEAD_WARP_HEX HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," TALKINGHEAD_WARP_BYTES "${TALKINGHEAD_WARP_HEX}")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/talkinghead-generated")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/talkinghead-generated/talkinghead-warp-source.h"
+        "// Generated from warp.metal.\nstatic const unsigned char talkinghead_warp_source[] = {${TALKINGHEAD_WARP_BYTES}};\n")
+    target_sources(engine_model_talkinghead PRIVATE
+        src/community_models/talkinghead/ane/renderer.mm)
+    set_source_files_properties(src/community_models/talkinghead/ane/renderer.mm
+        PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+    target_include_directories(engine_model_talkinghead PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/talkinghead-generated")
+    target_compile_definitions(engine_model_talkinghead PRIVATE ENGINE_TALKINGHEAD_ANE=1)
+endif()
+
 audiocpp_add_model(foundation_1
     SOURCES src/models/foundation_1/assets.cpp src/models/foundation_1/pipeline.cpp src/models/foundation_1/session.cpp
     INCLUDES engine/models/foundation_1/pipeline.h
     LOADERS engine::models::foundation_1::make_foundation_1_loader
 )
+
+audiocpp_add_model(ditto
+    SOURCES src/community_models/ditto/assets.cpp src/community_models/ditto/lmdm.cpp
+        src/community_models/ditto/portrait.cpp src/community_models/ditto/pipeline.cpp
+        src/community_models/ditto/session.cpp
+    INCLUDES engine/community_models/ditto/session.h
+    LOADERS engine::community_models::ditto::make_ditto_loader
+)
+if (ENGINE_ENABLE_ANE AND ENGINE_ENABLE_METAL)
+    # Keep the model-local shaders inside installed binaries.
+    set(DITTO_WARP_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/community_models/ditto/ane/warp.metal")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DITTO_WARP_SOURCE}")
+    file(READ "${DITTO_WARP_SOURCE}" DITTO_WARP_HEX HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," DITTO_WARP_BYTES "${DITTO_WARP_HEX}")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ditto-generated")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ditto-generated/ditto-warp-source.h"
+        "// Generated from warp.metal.\nstatic const unsigned char ditto_warp_source[] = {${DITTO_WARP_BYTES}};\n")
+    target_sources(engine_model_ditto PRIVATE src/community_models/ditto/ane/renderer.mm)
+    set_source_files_properties(src/community_models/ditto/ane/renderer.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+    target_include_directories(engine_model_ditto PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ditto-generated")
+    target_compile_definitions(engine_model_ditto PRIVATE ENGINE_DITTO_ANE=1)
+endif()
 
 audiocpp_add_model(rosvot
     SOURCES src/models/rosvot/runtime.cpp src/models/rosvot/session.cpp
@@ -2252,6 +2343,7 @@ audiocpp_add_model(gigaam_asr
         src/models/gigaam_asr/frontend.cpp
         src/models/gigaam_asr/weights.cpp
         src/models/gigaam_asr/runtime.cpp
+        src/models/gigaam_asr/zapformer.cpp
         src/models/gigaam_asr/session.cpp
     INCLUDES
         engine/models/gigaam_asr/model.h
@@ -3233,6 +3325,19 @@ add_library(engine_runtime STATIC
     src/framework/runtime/registry.cpp
     ${AUDIOCPP_RUNTIME_OBJECTS}
 )
+if (ENGINE_ENABLE_ANE AND ENGINE_ENABLE_METAL AND
+    (talkinghead IN_LIST AUDIOCPP_LINKED_MODELS OR ditto IN_LIST AUDIOCPP_LINKED_MODELS))
+    # TARGET_OBJECTS includes model code but does not propagate its link dependencies.
+    target_link_libraries(engine_runtime PRIVATE "-framework Metal" "-framework Accelerate")
+endif()
+if (ENGINE_ENABLE_ANE)
+    target_sources(engine_runtime PRIVATE src/framework/ane/engine.mm)
+    # Select Objective-C++ locally without changing GGML's Objective-C sources.
+    set_source_files_properties(src/framework/ane/engine.mm PROPERTIES
+        LANGUAGE CXX COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
+    target_compile_definitions(engine_runtime PUBLIC ENGINE_HAVE_ANE=1)
+    target_link_libraries(engine_runtime PRIVATE "-framework Foundation" "-framework IOSurface")
+endif()
 if (ENGINE_ENABLE_NEON)
     target_compile_definitions(engine_runtime PUBLIC ENGINE_HAVE_NEON=1)
 endif()
