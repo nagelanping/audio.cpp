@@ -198,6 +198,11 @@ if (earshot_vad IN_LIST AUDIOCPP_LINKED_MODELS)
         ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
         ENGINE_TEST_ASSET_ROOT="${ENGINE_UNITTEST_ASSET_ROOT}"
     )
+    # earshot2_vad is built with earshot_vad
+    add_executable(earshot2_vad_probe tests/earshot2_vad/probe.cpp)
+    target_link_libraries(earshot2_vad_probe PRIVATE engine_runtime ggml)
+    add_engine_test(earshot2_vad_test tests/earshot2_vad/earshot2_vad_test.cpp)
+    target_compile_definitions(earshot2_vad_test PRIVATE ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
 # echo_tts
@@ -251,6 +256,11 @@ endif()
 if (firered_vad IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(firered_vad_probe tests/firered_vad/probe.cpp)
     target_link_libraries(firered_vad_probe PRIVATE engine_runtime ggml)
+endif()
+
+# fish_audio
+if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(fish_codes_parity_probe tests/fish_audio/fish_codes_parity_probe.cpp)
 endif()
 
 # fish_drama3
@@ -1503,4 +1513,12 @@ if (zonos3 IN_LIST AUDIOCPP_LINKED_MODELS)
             PASS_REGULAR_EXPRESSION "PASS"
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
+endif()
+
+# gigaedge_tts
+if (gigaedge_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    # Manual probe: the acoustic chain stage by stage against reference dumps (docs/models/gigaedge_tts.md).
+    add_engine_test_target(gigaedge_tts_acoustic_parity_probe tests/gigaedge_tts/acoustic_parity_probe.cpp)
+    # Manual probe: the text stage (normalized, stressed, plain and marked text) of every line of a file.
+    add_engine_test_target(gigaedge_tts_frontend_probe tests/gigaedge_tts/frontend_probe.cpp)
 endif()

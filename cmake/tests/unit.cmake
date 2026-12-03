@@ -48,7 +48,11 @@ if (AUDIOCPP_BUILD_C_API)
             ${AUDIOCPP_EXPORT_TOOL_ARGS})
         set_tests_properties(audiocpp_c_api_exports PROPERTIES SKIP_RETURN_CODE 77)
     endif()
+    add_engine_test(capi_stream_callback_test tests/unittests/test_capi_stream_callback.cpp)
 endif()
+
+# cache_key
+add_engine_test(cache_key_test tests/unittests/test_cache_key.cpp --log)
 
 # chat_session
 add_engine_test(chat_session_test tests/unittests/test_chat_session.cpp --log)
@@ -496,6 +500,36 @@ target_link_libraries(server_pcm16_encode_test PRIVATE Threads::Threads)
 if (WIN32)
     target_link_libraries(server_pcm16_encode_test PRIVATE ws2_32)
 endif()
+add_engine_test(server_detail_stream_test tests/unittests/test_server_detail_stream.cpp)
+target_sources(server_detail_stream_test PRIVATE ${server_selection_sources})
+target_include_directories(server_detail_stream_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_detail_stream_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_detail_stream_test PRIVATE ws2_32)
+endif()
+set(AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/server_omp_threads_test")
+file(MAKE_DIRECTORY "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}")
+file(WRITE "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}/server_frontend_module_declarations.inc"
+    "std::unique_ptr<ServerFrontendModule> make_omp_threads_probe_frontend();\n")
+file(WRITE "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}/server_frontend_module_registrations.inc"
+    "registry.add(&make_omp_threads_probe_frontend);\n")
+add_engine_test(server_omp_threads_test tests/unittests/test_server_omp_threads.cpp)
+target_sources(server_omp_threads_test PRIVATE ${server_selection_sources})
+target_include_directories(server_omp_threads_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_omp_threads_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_omp_threads_test PRIVATE ws2_32)
+endif()
+if (ENGINE_ENABLE_OPENMP)
+    target_link_libraries(server_omp_threads_test PRIVATE OpenMP::OpenMP_CXX)
+endif()
 add_executable(server_runtime_selection_test
     tests/unittests/test_server_runtime_selection.cpp ${server_selection_sources})
 target_include_directories(server_runtime_selection_test PRIVATE
@@ -662,4 +696,14 @@ add_engine_test(zipformer_modules_test tests/unittests/test_zipformer_modules.cp
 # Text normalization, tokenization and reference-file parsing (Zonos3)
 if (zonos3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(zonos3_text_test tests/zonos3/text_test.cpp)
+endif()
+
+# conv1d_direct: the direct Conv1d / ConvTranspose1d custom op against the ggml im2col path
+add_engine_test(conv1d_direct_test tests/unittests/test_conv1d_direct.cpp)
+
+# Streaming pause tracking and loader capabilities (VieNeu-TTS v3 Turbo)
+if (vieneu_v3_turbo IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(vieneu_v3_turbo_streaming_test
+        tests/vieneu_v3_turbo/test_streaming.cpp)
+    target_link_libraries(vieneu_v3_turbo_streaming_test PRIVATE engine_model_vieneu_v3_turbo)
 endif()

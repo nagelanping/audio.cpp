@@ -581,6 +581,7 @@ add_library(engine_core OBJECT
     src/framework/midi/midi_file.cpp
     src/framework/io/filesystem.cpp
     src/framework/io/disk_cache.cpp
+    src/framework/io/cache_key.cpp
     # Vision/video modules, runtimes and media helpers.
     src/framework/vision/media/image.cpp
     src/framework/vision/media/processing.cpp
@@ -648,6 +649,7 @@ add_library(engine_core OBJECT
     src/framework/modules/speech_encoders/wavlm_encoder.cpp
     src/framework/modules/speech_encoders/sanm.cpp
     src/framework/modules/optimizations/fast_conv_modules.cpp
+    src/framework/modules/optimizations/conv1d_direct.cpp
     src/framework/modules/optimizations/fast_projection_modules.cpp
     src/framework/modules/recurrent_modules.cpp
     src/framework/modules/streaming_conv_modules.cpp
@@ -882,21 +884,31 @@ audiocpp_add_model(pulsevad
         engine::models::pulsevad::make_pulsevad_loader
 )
 
-# Earshot VAD: plain C++ port with bundled weights (assets/framework/models/earshot_vad).
+# Earshot VAD: plain C++ ports with bundled weights. earshot_vad is Earshot 1.2.2
+# (assets/framework/models/earshot_vad), earshot2_vad is Earshot 2.0.0
+# (assets/framework/models/earshot2_vad); they share the loader and session.
 audiocpp_add_model(earshot_vad
     SOURCES
+        src/community_models/earshot_vad/common.cpp
         src/community_models/earshot_vad/runtime.cpp
+        src/community_models/earshot_vad/earshot2.cpp
         src/community_models/earshot_vad/session.cpp
     INCLUDES
         engine/community_models/earshot_vad/session.h
     LOADERS
         engine::community_models::earshot_vad::make_earshot_vad_loader
+        engine::community_models::earshot_vad::make_earshot2_vad_loader
     ALIASES
         earshot
+        earshot2_vad
+        earshot2
 )
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    # Keep multiply-add rounding identical to the Rust reference.
-    set_source_files_properties(src/community_models/earshot_vad/runtime.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    # Keep multiply-add rounding identical to the Rust references.
+    set_source_files_properties(
+        src/community_models/earshot_vad/runtime.cpp
+        src/community_models/earshot_vad/earshot2.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 audiocpp_add_model(smart_turn
@@ -1344,6 +1356,44 @@ audiocpp_add_model(piper_tts
         engine/community_models/piper_tts/session.h
     LOADERS
         engine::models::piper_tts::make_piper_tts_loader
+)
+
+audiocpp_add_model(gigaedge_tts
+    SOURCES
+        src/community_models/gigaedge_tts/assets.cpp
+        src/community_models/gigaedge_tts/acoustic.cpp
+        src/community_models/gigaedge_tts/frontend.cpp
+        src/community_models/gigaedge_tts/text_models.cpp
+        src/community_models/gigaedge_tts/session.cpp
+        src/community_models/gigaedge_tts/sdk/shim.cpp
+        src/community_models/gigaedge_tts/sdk/acoustic/prosody.cpp
+        src/community_models/gigaedge_tts/sdk/acoustic/question_rules.cpp
+        src/community_models/gigaedge_tts/sdk/acoustic/voice_config.cpp
+        src/community_models/gigaedge_tts/sdk/acoustic/wordpiece.cpp
+        src/community_models/gigaedge_tts/sdk/text/agreement.cpp
+        src/community_models/gigaedge_tts/sdk/text/english.cpp
+        src/community_models/gigaedge_tts/sdk/text/foreign.cpp
+        src/community_models/gigaedge_tts/sdk/text/homograph_classifier.cpp
+        src/community_models/gigaedge_tts/sdk/text/homograph_model.cpp
+        src/community_models/gigaedge_tts/sdk/text/homographs.cpp
+        src/community_models/gigaedge_tts/sdk/text/latin.cpp
+        src/community_models/gigaedge_tts/sdk/text/lexicon.cpp
+        src/community_models/gigaedge_tts/sdk/text/marked.cpp
+        src/community_models/gigaedge_tts/sdk/text/morph_dict.cpp
+        src/community_models/gigaedge_tts/sdk/text/normalizer.cpp
+        src/community_models/gigaedge_tts/sdk/text/normalizer_dates.cpp
+        src/community_models/gigaedge_tts/sdk/text/normalizer_numbers.cpp
+        src/community_models/gigaedge_tts/sdk/text/normalizer_units.cpp
+        src/community_models/gigaedge_tts/sdk/text/numerals.cpp
+        src/community_models/gigaedge_tts/sdk/text/sentence_splitter.cpp
+        src/community_models/gigaedge_tts/sdk/text/stress.cpp
+        src/community_models/gigaedge_tts/sdk/text/stress_dict.cpp
+        src/community_models/gigaedge_tts/sdk/text/stress_model.cpp
+        src/community_models/gigaedge_tts/sdk/text/text_model.cpp
+    INCLUDES
+        engine/community_models/gigaedge_tts/session.h
+    LOADERS
+        engine::models::gigaedge_tts::make_gigaedge_tts_loader
 )
 
 audiocpp_add_model(kitten_tts2
@@ -1956,6 +2006,7 @@ audiocpp_add_model(fish_audio
         src/models/fish_audio/generator.cpp
         src/models/fish_audio/loader.cpp
         src/models/fish_audio/prompt_builder.cpp
+        src/models/fish_audio/reference_disk_cache.cpp
         src/models/fish_audio/session.cpp
         src/models/fish_audio/tokenizer_text.cpp
     INCLUDES
@@ -2016,7 +2067,6 @@ audiocpp_add_model(fish_drama3
     SOURCES
         src/community_models/fish_drama3/assets.cpp
         src/community_models/fish_drama3/backbone.cpp
-        src/community_models/fish_drama3/cache_key.cpp
         src/community_models/fish_drama3/generator.cpp
         src/community_models/fish_drama3/loader.cpp
         src/community_models/fish_drama3/prompt.cpp
@@ -3500,12 +3550,23 @@ if (ENGINE_ENABLE_HIP)
 endif()
 
 # Fish Fast-AR emits a 4096-entry logits tensor for each acoustic codebook.
-# On Linux HIP, a small device-side exact top-k helper keeps only the compact
-# sampling candidates crossing back to the host. Built as a proper HIP target
-# so CMake tracks its HIP runtime dependency; other backends stay unchanged.
-if (ENGINE_ENABLE_HIP AND UNIX AND NOT APPLE)
+# On Linux HIP and on CUDA, small device-side helpers (embedding gather,
+# mask/position update and an exact top-k) keep only the compact sampling
+# candidates crossing back to the host. Built only when fish_audio is linked;
+# the HIP one as a proper HIP target so CMake tracks its HIP runtime dependency.
+if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS AND ENGINE_ENABLE_HIP AND UNIX AND NOT APPLE)
     add_subdirectory(src/models/fish_audio)
     target_link_libraries(engine_runtime PRIVATE engine_fish_audio_hip_sampler)
+    target_compile_definitions(engine_model_fish_audio PRIVATE ENGINE_HAS_HIP_FISH_FAST_SAMPLER=1)
+elseif (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS AND ENGINE_ENABLE_CUDA)
+    # The same helpers, compiled as CUDA (cuda_hip_compat.h maps the HIP names).
+    add_library(engine_fish_audio_cuda_sampler STATIC src/models/fish_audio/cuda_fast_sampler.cu)
+    set_target_properties(engine_fish_audio_cuda_sampler PROPERTIES
+        POSITION_INDEPENDENT_CODE ON
+        CUDA_STANDARD 17
+        CUDA_STANDARD_REQUIRED ON)
+    target_link_libraries(engine_fish_audio_cuda_sampler PUBLIC CUDA::cudart)
+    target_link_libraries(engine_runtime PRIVATE engine_fish_audio_cuda_sampler)
     target_compile_definitions(engine_model_fish_audio PRIVATE ENGINE_HAS_HIP_FISH_FAST_SAMPLER=1)
 endif()
 
@@ -3735,6 +3796,16 @@ configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/app/server/audiocpp_ui_asset.h.in"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/audiocpp_ui_asset.h"
     @ONLY
+)
+
+# Embed the source contract directly, without a runtime file dependency.
+set(AUDIOCPP_SERVER_CONTRACT "${CMAKE_CURRENT_SOURCE_DIR}/app/server/server_contract.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AUDIOCPP_SERVER_CONTRACT}")
+file(READ "${AUDIOCPP_SERVER_CONTRACT}" AUDIOCPP_OPENAPI_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," AUDIOCPP_OPENAPI_BYTES "${AUDIOCPP_OPENAPI_HEX}")
+file(GENERATE
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/audiocpp_openapi.h"
+    CONTENT "#pragma once\nnamespace minitts::server {\ninline constexpr unsigned char kAudioCppOpenApiJson[] = {${AUDIOCPP_OPENAPI_BYTES}};\n}\n"
 )
 
 set(AUDIOCPP_DEMO_VOICE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/webui/native/demo_voices")
