@@ -91,7 +91,7 @@ Core and community models are grouped by task and listed alphabetically within e
 | **audio8_tts** (C)<br>[@jasonchen31](https://github.com/jasonchen31) | TTS, Clone | auto, yue, zh, nl, en, fr, de, it, ja, ko, pl, es | [Audio8 TTS Realistic / Preview 0.6B](docs/models/audio8_tts.md) | GGUF BF16/Q8, Stream |
 | **auk** (C) | TTS, audio editing | auto | [AuK Base and AuK-Flash](docs/models/auk.md) | GGUF F32/F16/Q8 |
 | **breeze_tts** | TTS, Clone, Design, Ctrl | zh, en | [BreezeTTS 2](docs/models/breeze_tts.md) | GGUF BF16/Q8/Q4_0, Stream |
-| **chatterbox** | TTS, Clone, VC | ar, da, de, el, en, es, fi, fr, hi, it, ko, ms, nl, no, pl, pt, sv, sw, tr | [Chatterbox 0.5B](docs/tts.md#chatterbox) | GGUF 16/Q8 |
+| **chatterbox** | TTS, Clone, VC | ar, da, de, el, en, es, fi, fr, hi, it, ja, ko, ms, nl, no, pl, pt, sv, sw, tr, zh | [Chatterbox 0.5B](docs/tts.md#chatterbox) | GGUF 16/Q8 |
 | **chatterbox_turbo** (C)<br>[@pannagaps](https://github.com/pannagaps) | TTS (testing) | en | [Chatterbox Turbo](docs/models/chatterbox_turbo.md) | GGUF 16/Q8 |
 | **confucius4_tts** | TTS, Clone | zh, en, ja, ko, de, fr, es, id, it, th, pt, ru, ms, vi | [Confucius4-TTS](docs/tts.md#confucius4-tts) | GGUF F32, Stream |
 | **cosyvoice3** | TTS, Clone | zh, en, ja, ko, de, es, fr, it, ru, yue | [Fun-CosyVoice3](docs/models/cosyvoice3.md) | GGUF F32/Q8, LoRA |
@@ -166,6 +166,7 @@ Core and community models are grouped by task and listed alphabetically within e
 | **ced** | Classify | language agnostic | [CED Tiny / Mini / Small / Base](docs/models/ced.md) | GGUF F32 |
 | **citrinet_asr** | ASR | en | [Citrinet-256](docs/asr.md#citrinet-asr) | GGUF Q8 |
 | **cohere_asr** | ASR | en, fr, de, es, it, pt, nl, pl, el, ar, ja, zh, vi, ko | [Cohere Transcribe 03-2026](docs/models/cohere_asr.md) | GGUF BF16/Q8/Q4_0 |
+| **cohere_asr_v2** | ASR | ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh | [Cohere Transcribe 2 / Nano](docs/models/cohere_asr_v2.md) | GGUF BF16/Q8 |
 | **confucius4_r2t2** (C)<br>[@davidxifeng](https://github.com/davidxifeng) | ASR | 30 languages | [Confucius4-R2T2](docs/models/r2t2.md) | Safetensors, GGUF F16/Q8/Q4, Stream |
 | **crisperwhisper** | ASR, Align | 99 language codes | [CrisperWhisper 2.0 Large](docs/models/crisperwhisper.md)<br>[Whisper large-v3-turbo, TheWhisper large-v3-turbo](docs/models/crisperwhisper.md#plain-whisper-checkpoints) | GGUF BF16/Q8, Stream |
 | **earshot2_vad** (C)<br>[@Etherll](https://github.com/Etherll) | VAD | lang agnostic | [Earshot 2 VAD](docs/models/earshot2_vad.md) | Bundled, Stream |

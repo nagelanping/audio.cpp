@@ -600,6 +600,7 @@ add_library(engine_core OBJECT
     src/framework/io/text.cpp
     src/framework/text/chinese_normalization.cpp
     src/framework/text/chinese_variant.cpp
+    src/framework/text/japanese_kanji_reader.cpp
     src/framework/text/chunking.cpp
     src/framework/text/markup_tags.cpp
     src/framework/text/subtitle.cpp
@@ -1397,6 +1398,9 @@ audiocpp_add_model(gigaedge_tts
     LOADERS
         engine::models::gigaedge_tts::make_gigaedge_tts_loader
 )
+if (MSVC)
+    target_compile_options(engine_model_gigaedge_tts PRIVATE /utf-8)
+endif()
 
 audiocpp_add_model(kitten_tts2
     SOURCES
@@ -1885,6 +1889,9 @@ audiocpp_add_model(yingmusic_singer_plus
     INCLUDES engine/models/yingmusic_singer_plus/session.h
     LOADERS engine::models::yingmusic_singer_plus::make_yingmusic_singer_plus_loader
 )
+if (MSVC)
+    target_compile_options(engine_model_yingmusic_singer_plus PRIVATE /utf-8)
+endif()
 
 audiocpp_add_model(foundation_1
     SOURCES src/models/foundation_1/assets.cpp src/models/foundation_1/pipeline.cpp src/models/foundation_1/session.cpp
@@ -2454,6 +2461,18 @@ audiocpp_add_model(owsm_ctc
         engine::models::owsm_ctc::make_owsm_ctc_loader
 )
 
+audiocpp_add_model(cohere_asr_v2
+    SOURCES
+        src/models/cohere_asr_v2/assets.cpp
+        src/models/cohere_asr_v2/weights.cpp
+        src/models/cohere_asr_v2/pipeline.cpp
+        src/models/cohere_asr_v2/session.cpp
+    INCLUDES
+        engine/models/cohere_asr_v2/model.h
+    LOADERS
+        engine::models::cohere_asr_v2::make_cohere_asr_v2_loader
+)
+
 audiocpp_add_model(cohere_asr
     SOURCES
         src/models/cohere_asr/assets.cpp
@@ -2508,6 +2527,10 @@ audiocpp_add_model(libra_tts
     LOADERS
         engine::community_models::libra_tts::make_libra_tts_loader
     OBJECT_LIBRARIES utf8proc_vendor)
+
+if (MSVC)
+    target_compile_options(engine_model_libra_tts PRIVATE /utf-8)
+endif()
 
 audiocpp_add_model(qwen3_tts
     SOURCES
@@ -2944,6 +2967,8 @@ audiocpp_add_model(chatterbox
         src/models/chatterbox/voice_encoder_impl.cpp
     INCLUDES
         engine/models/chatterbox/loader.h
+    OBJECT_LIBRARIES
+        utf8proc_vendor
     LOADERS
         engine::models::chatterbox::make_chatterbox_loader
 )

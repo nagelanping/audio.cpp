@@ -231,6 +231,7 @@
     demo_4_woman: 'demo_4_woman'
   };
   const exposeAllStudioPackageFamilies = new Set([
+    'gigaedge_tts', 'bs_roformer', 'qwen_audio_jev', 'lfm_d1_omni', 'libra_tts',
     'talkinghead',
     'lfm3_audio', 'ming3_tts', 'ming3_audio', 'latentsync', 'xtts_v2',
     'kugelaudio', 'crisperwhisper', 'index_echo', 'audio_flamingo', 'owsm', 'owsm_ctc', 'reuse', 'sidon', 'smart_turn',
@@ -242,7 +243,7 @@
     'moss_ttsd',
     'moss_voicegen',
     'canary_asr',
-    'cohere_asr',
+    'cohere_asr', 'cohere_asr_v2',
     'moss_transcribe_diarize',
     'audiosr',
     'controlfoley',
@@ -427,6 +428,7 @@
     niagara_asr: 'Niagara ASR',
     canary_asr: 'Canary 180M Flash',
     cohere_asr: 'Cohere Transcribe',
+    cohere_asr_v2: 'Cohere Transcribe 2',
     moss_transcribe_diarize: 'MOSS-Transcribe-Diarize',
     apollo: 'Apollo',
     universr: 'UniverSR',
@@ -438,12 +440,13 @@
   };
 
   const asrTokenDefaults: Record<string, number> = {
-    canary_asr: 0, cohere_asr: 256, moss_transcribe_diarize: 5120
+    canary_asr: 0, cohere_asr: 256, cohere_asr_v2: 512, moss_transcribe_diarize: 5120
   };
   const asrLanguages: Record<string, string[]> = {
     tiny_voca: ['en'],
     m5_tts: ['zh', 'yue', 'zh-Sichuan', 'en', 'de', 'fr', 'ja', 'ko'],
     canary_asr: ['en', 'de', 'es', 'fr'],
+    cohere_asr_v2: ['auto', 'en', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'pl', 'el', 'ar', 'ja', 'zh', 'vi', 'ko'],
     cohere_asr: ['en', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'pl', 'el', 'ar', 'ja', 'zh', 'vi', 'ko'],
     // Confucius4-R2T2 takes canonical language names (the engine normalizes
     // case); 'Auto' leaves language detection on.
@@ -627,7 +630,7 @@
   $: lyricsRequired = requiresRequestOption(selected, 'lyrics');
   $: referenceTextRequired = (requiresRequestOption(selected, 'reference_text') &&
     !(allowsQuickStartVoice && quickStartVoice)) ||
-    (Boolean(voiceFile) && isQwenBase) || (['m5_tts', 'voxmel_tts'].includes(selected?.family) && selected?.task === 'clon');
+    (Boolean(voiceFile) && isQwenBase) || (['m5_tts', 'voxmel_tts', 'reverb'].includes(selected?.family) && selected?.task === 'clon');
   // A model with built-in voices also lists the server's voices (presets), but
   // not the embedded demo wavs, which such a model cannot clone.
   $: quickStartVoices = usesBuiltInVoiceSelector
@@ -1363,7 +1366,7 @@
     }
     if (selected?.family in asrTokenDefaults) asrMaxTokens = asrTokenDefaults[selected.family];
     if (['haas_asr', 'fluid_speech', 'phonon2_asr', 'underdog_bark3', 'lfm_d1_omni', 'realtime_reuse'].includes(selected?.family)) language = '';
-    else if (selected?.family === 'nemotron_transcribe') language = 'auto';
+    else if (['nemotron_transcribe', 'cohere_asr_v2'].includes(selected?.family)) language = 'auto';
     else if (selected?.family === 'confucius4_r2t2') language = 'Auto';
     else if (['owsm', 'owsm_ctc', 'index_echo', 'audio_flamingo', 'kugelaudio', 'smart_turn', 'reuse', 'sidon', 'hviske_asr_v6', 'voxtral_tts'].includes(selected?.family)) language = '';
     else if (selected?.family in asrLanguages) language = 'en';
@@ -3352,7 +3355,7 @@
               <label for="tokens">{tr('request.maxTokens')}</label>
               {#if selected.family in asrTokenDefaults}
                 <input id="tokens" type="number" min={selected.family === 'canary_asr' ? 0 : 1}
-                  max={selected.family === 'canary_asr' ? 1015 : selected.family === 'cohere_asr' ? 1014 : undefined}
+                  max={selected.family === 'canary_asr' ? 1015 : selected.family === 'cohere_asr' ? 1014 : selected.family === 'cohere_asr_v2' ? 4090 : undefined}
                   bind:value={asrMaxTokens} />
               {:else}
                 <input id="tokens" type="number" min="1" bind:value={maxTokens} />
