@@ -1,0 +1,91 @@
+# Cohere Transcribe 2.0 checks
+
+Use the official BF16 checkpoint and its `tests/audio` examples from
+[Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
+or [Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano).
+No checkpoint, generated reference tensor or audio copy is stored in this directory.
+
+## Python reference and teacher-forced comparison
+
+The upstream Transformers implementation must be installed. Run from the repository
+root, setting `MODEL` to the official checkpoint directory and `GGUF` to the matching
+audio.cpp BF16 or Q8 package. The same Python reference can validate both precisions.
+
+```bash
+python tests/cohere_asr2/reference.py --model "$MODEL" \
+  --audio "$MODEL/tests/audio/en_us-1671__row_000110.wav" \
+  --output /tmp/cohere-reference.json --reference /tmp/cohere-reference.safetensors --log
+
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug \
+  -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=cohere_asr2 \
+  -DENGINE_BUILD_MODEL_TESTS=ON
+cmake --build build/debug --target cohere_asr2_reference_test --parallel 8
+
+build/debug/bin/cohere_asr2_reference_test --model "$GGUF" \
+  --audio "$MODEL/tests/audio/en_us-1671__row_000110.wav" \
+  --other-audio "$MODEL/tests/audio/en_us-1852__row_000300.wav" \
+  --reference /tmp/cohere-reference.safetensors --backend cuda --log
+```
+
+The reference runs upstream's normal processor and greedy generation. It then scores
+the generated decoder sequence in one teacher-forced forward pass. C++ scores that
+same complete sequence without sampling or instrumenting an AR loop, reports logit
+cosine and next-token agreement, rejects nonfinite results and gross disagreement,
+and checks A → A → B → A reuse with another real recording at the same input length.
+B is cropped to A's length solely for the reuse check; its transcript is not scored
+against A's text. BF16 arithmetic and Q8 quantization need not produce identical logits.
+
+Normal CLI/server transcription should also be checked against the official examples,
+including a recording longer than 35 seconds to exercise chunk joining. Model tests
+are gated by `ENGINE_BUILD_MODEL_TESTS`; they are not checkpoint-free unit tests.
+
+## Timestamps and forced alignment
+
+The same reference runner exercises the official alignment heads and processor:
+
+```bash
+python tests/cohere_asr2/reference.py --model "$MODEL" --audio "$AUDIO" \
+  --timestamps --repeats 1 --output /tmp/cohere-alignment.json \
+  --alignment-reference /tmp/cohere-alignment.safetensors --log
+
+build/debug/bin/cohere_asr2_reference_test --model "$GGUF" \
+  --audio "$AUDIO" --other-audio "$OTHER_AUDIO" --backend cuda \
+  --alignment-reference /tmp/cohere-alignment.safetensors \
+  --alignment-expected /tmp/cohere-alignment.json --log
+```
+
+The comparison checks both neural heads, exact word text and exact postprocessing
+on the official logits. It reports native timestamp differences separately and
+checks changed audio/valid-frame count followed by restoration in the same session.
+Pass `--language ja` or `--language zh` to both commands for tokenizer-piece timing.
+Use `--align-text "the supplied transcript"` instead of `--timestamps` in Python
+for encoder-only forced alignment, including a complete long-form transcript.
+Compare that with CLI `--task align --text "the supplied transcript" --words-out`.
+
+FP32 and BF16 upstream execution can produce different CTC anchors and word
+boundaries. Preserve these results and use `--dtype float32` for the FP32 control;
+do not change expected timestamps to hide a compute-precision difference.
+
+## Beam search
+
+```bash
+python tests/cohere_asr2/reference.py --model "$MODEL" --audio "$AUDIO" \
+  --num-beams 4 --repeats 1 --output /tmp/cohere-beam.json --log
+
+build/debug/bin/cohere_asr2_reference_test --model "$GGUF" --audio "$AUDIO" \
+  --other-audio "$OTHER_AUDIO" --beam-reference /tmp/cohere-beam.json \
+  --num-beams 4 --check-kv --check-reuse --backend cuda --log
+```
+
+The beam check compares the complete selected token sequence with Python.
+`--check-kv` teacher-forces four distinct sequences, selects duplicate/reordered
+parents at the last step, and compares final logits with complete-sequence
+teacher forcing for each selected history. `--check-reuse` changes same-bucket
+audio and valid-frame count, switches beam width, then checks that enabling
+alignment preserves the original beam result. Both flags are optional, so they
+need only run once for the changed beam path rather than for every package.
+
+For token-limit and scoring checks, pass the same `--max-tokens` and
+`--length-penalty` values to Python and C++. Free-running numerical differences
+can change a close beam ranking; report the exact differing text separately
+from teacher-forced KV correctness.
