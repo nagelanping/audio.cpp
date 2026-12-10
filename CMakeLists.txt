@@ -600,7 +600,9 @@ add_library(engine_core OBJECT
     src/framework/io/text.cpp
     src/framework/text/chinese_normalization.cpp
     src/framework/text/chinese_variant.cpp
+    src/framework/text/korean_hangul.cpp
     src/framework/text/japanese_kanji_reader.cpp
+    src/framework/text/mandarin_pinyin_reader.cpp
     src/framework/text/chunking.cpp
     src/framework/text/markup_tags.cpp
     src/framework/text/subtitle.cpp
@@ -758,6 +760,7 @@ add_library(engine_core OBJECT
     src/framework/codecs/heartcodec_runtime.cpp
     src/framework/codecs/fish_dac_codec_runtime.cpp
     src/framework/codecs/mel_latent_vae44k_runtime.cpp
+    src/framework/codecs/spectrostream_codec_runtime.cpp
     src/framework/codecs/mimi_codec_runtime.cpp
     src/framework/codecs/mimi_latent_decoder_runtime.cpp
     src/framework/codecs/moss_audio_tokenizer_codec_runtime.cpp
@@ -3170,6 +3173,18 @@ audiocpp_add_model(magenta_realtime_2
     LOADERS
         engine::models::magenta_realtime_2::make_magenta_realtime_2_loader
 )
+
+audiocpp_add_model(magenta_realtime_3
+    SOURCES
+        src/models/magenta_realtime_3/assets.cpp
+        src/models/magenta_realtime_3/runtime.cpp
+        src/models/magenta_realtime_3/session.cpp
+    INCLUDES
+        engine/models/magenta_realtime_3/session.h
+    LOADERS
+        engine::models::magenta_realtime_3::make_magenta_realtime_3_loader
+)
+
 
 audiocpp_add_model(midashenglm_gen
     SOURCES
