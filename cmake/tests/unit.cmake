@@ -52,6 +52,7 @@ if (AUDIOCPP_BUILD_C_API)
         set_tests_properties(audiocpp_c_api_exports PROPERTIES SKIP_RETURN_CODE 77)
     endif()
     add_engine_test(capi_session_backend_test tests/unittests/test_capi_session_backend.cpp)
+    add_engine_test(capi_session_batch_test tests/unittests/test_capi_session_batch.cpp)
     add_engine_test(capi_stream_callback_test tests/unittests/test_capi_stream_callback.cpp)
 endif()
 
@@ -69,12 +70,10 @@ endif()
 # chinese_normalization
 add_engine_test(chinese_normalization_test tests/unittests/test_chinese_normalization.cpp)
 
-# Dictionary-driven Mandarin pronunciation, independent of model packages.
+# Dictionary lookup and phrase matching, without model packages.
 add_engine_test(mandarin_pinyin_test tests/unittests/test_mandarin_pinyin.cpp --log)
+audiocpp_use_utf8_codepage(mandarin_pinyin_test)
 target_link_libraries(mandarin_pinyin_test PRIVATE Threads::Threads)
-if (MSVC)
-    target_compile_options(mandarin_pinyin_test PRIVATE /utf-8)
-endif()
 
 # chinese_variant
 add_engine_test(chinese_variant_test tests/unittests/test_chinese_variant.cpp)
@@ -382,10 +381,12 @@ if (nemo_conformer_ctc IN_LIST AUDIOCPP_LINKED_MODELS)
     target_compile_definitions(nemo_conformer_ctc_test PRIVATE ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
-# Streaming frame scheduling, frontend state and the embedding artifact (Nemotron Diarization)
+# Streaming frame scheduling, frontend state, offline feature blocks and the embedding artifact (Nemotron Diarization)
 if (nemotron_3_diar IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(nemotron_3_diar_streaming_test tests/nemotron_3_diar/streaming_schedule_test.cpp)
     add_engine_test(nemotron_3_diar_embedding_artifact_test tests/nemotron_3_diar/embedding_artifact_test.cpp)
+    add_engine_test(nemotron_3_diar_offline_feature_block_test
+        tests/nemotron_3_diar/offline_feature_block_test.cpp)
 endif()
 
 # Speaker tagging and word-event assembly (Nemotron ASR)
