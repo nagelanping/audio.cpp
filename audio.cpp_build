@@ -47,6 +47,8 @@ if ! scripts/build_linux.sh \
     --backend cuda --cuda-arch 120 --build-type Release --ccache \
     --model-set custom --models fish_drama3,fish_audio --jobs 4 \
     --target audiocpp_cli --target audiocpp_server --target audiocpp_gguf "$@"; then
-    print -u2 "Build failed. Build files were kept for an incremental retry."
+    print -u2 "❌ 构建失败。已保留构建文件，可增量重试。"
     exit 1
 fi
+
+print "✅ 构建成功。"
