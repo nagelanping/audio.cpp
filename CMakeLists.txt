@@ -443,6 +443,7 @@ add_compile_options(
     $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-Wpedantic>
     $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-pedantic-errors>
     $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/permissive->
+    $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>
 )
 
 set(AUDIOCPP_MODEL_SET "full" CACHE STRING "Model composite to build: full, core, or custom")
@@ -2239,6 +2240,7 @@ audiocpp_add_model(audio8_tts
         engine/community_models/audio8_tts/session.h
     LOADERS
         engine::models::audio8_tts::make_audio8_tts_loader
+    OBJECT_LIBRARIES utf8proc_vendor
 )
 
 audiocpp_add_model(magpie_tts

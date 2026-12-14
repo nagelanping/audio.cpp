@@ -1,3 +1,4 @@
+#include "engine/framework/text/preparation.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/community_models/reverb/frontend.h"
 
@@ -10,15 +11,6 @@
 
 namespace engine::community_models::reverb {
 namespace {
-
-// Python's str.isspace() for str.split().
-bool is_space(int32_t cp) {
-    if (cp == ' ' || (cp >= 0x09 && cp <= 0x0D) || (cp >= 0x1C && cp <= 0x1F) || cp == 0x85) {
-        return true;
-    }
-    const auto category = utf8proc_category(cp);
-    return category == UTF8PROC_CATEGORY_ZS || category == UTF8PROC_CATEGORY_ZL || category == UTF8PROC_CATEGORY_ZP;
-}
 
 double char_weight(int32_t cp) {
     switch (utf8proc_category(cp)) {
@@ -107,24 +99,12 @@ bool is_supported_language(std::string_view language) {
 }
 
 std::string prepare_text(std::string_view text) {
-    std::u32string out;
-    out.reserve(text.size());
-    bool pending_space = false;
-    for (const int32_t cp : text::utf8_to_utf32(text)) {
-        if (cp == '(' || cp == ')' || cp == '[' || cp == ']' || cp == '{' || cp == '}') {
-            continue;
-        }
-        if (is_space(cp)) {
-            pending_space = !out.empty();
-            continue;
-        }
-        if (pending_space) {
-            out.push_back(' ');
-            pending_space = false;
-        }
-        out.push_back(cp);
-    }
-    return text::utf32_to_utf8(out);
+    namespace prep = engine::text::normalization;
+    std::string unbracketed(text);
+    unbracketed.erase(std::remove_if(unbracketed.begin(), unbracketed.end(), [](char ch) {
+        return ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}';
+    }), unbracketed.end());
+    return prep::prepare_text(unbracketed, {prep::UnicodeForm::Preserve});
 }
 
 int64_t round_half_even(double value) {
@@ -158,9 +138,9 @@ std::vector<std::string> split_text(
     const std::u32string_view cps(decoded);
     size_t start = 0;
     for (size_t i = 0; i < cps.size();) {
-        if (is_space(cps[i]) && i > 0 && (cps[i - 1] == '.' || cps[i - 1] == '!' || cps[i - 1] == '?')) {
+        if (text::is_extended_whitespace(cps[i]) && i > 0 && (cps[i - 1] == '.' || cps[i - 1] == '!' || cps[i - 1] == '?')) {
             sentences.push_back(text::utf32_to_utf8(cps.substr(start, i - start)));
-            while (i < cps.size() && is_space(cps[i])) {
+            while (i < cps.size() && text::is_extended_whitespace(cps[i])) {
                 ++i;
             }
             start = i;
