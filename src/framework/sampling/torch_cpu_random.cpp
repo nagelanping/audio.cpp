@@ -1,21 +1,15 @@
-#include "engine/models/irodori_tts/noise.h"
+#include "engine/framework/sampling/torch_cpu_random.h"
 
-#include "engine/framework/sampling/torch_random.h"
-
-#include <array>
 #include <cmath>
 #include <cstring>
 #include <random>
 #include <stdexcept>
 
-// torch_cpu_randn is the scalar form of torch.randn on the CPU for float32
-// (ATen normal_fill_AVX2, used on AVX2 and AVX-512 hosts): MT19937, 24-bit
-// uniforms, and Box-Muller over blocks of 16 with the Cephes log and sincos of
-// ATen's avx_mathfun.h. libm log/sin/cos differ from these in the low bits, and
+// libm log/sin/cos differ from ATen's Cephes polynomials in the low bits, and
 // so does any fused multiply-add, so this file is built without floating-point
 // contraction.
 
-namespace engine::models::irodori_tts {
+namespace engine::sampling {
 namespace {
 
 constexpr size_t kBlock = 16;
@@ -113,10 +107,11 @@ void box_muller_block(float * values) {
     }
 }
 
-std::vector<float> torch_cpu_randn(size_t count, uint32_t seed) {
+}  // namespace
+
+std::vector<float> generate_torch_cpu_randn(size_t count, uint32_t seed) {
     if (count < kBlock) {
-        // torch takes a different, scalar path below one block.
-        throw std::invalid_argument("Irodori-TTS initial noise needs at least 16 values");
+        throw std::invalid_argument("generate_torch_cpu_randn needs at least 16 values");
     }
     std::mt19937 rng(seed);
     std::vector<float> noise(count);
@@ -125,7 +120,6 @@ std::vector<float> torch_cpu_randn(size_t count, uint32_t seed) {
         box_muller_block(noise.data() + start);
     }
     if (count % kBlock != 0) {
-        // The final block is redrawn from the continuing stream.
         float * tail = noise.data() + count - kBlock;
         fill_uniform(tail, kBlock, rng);
         box_muller_block(tail);
@@ -133,13 +127,4 @@ std::vector<float> torch_cpu_randn(size_t count, uint32_t seed) {
     return noise;
 }
 
-}  // namespace
-
-std::vector<float> generate_irodori_initial_noise(size_t count, uint32_t seed, core::BackendType backend_type) {
-    if (backend_type == core::BackendType::Cpu) {
-        return torch_cpu_randn(count, seed);
-    }
-    return sampling::generate_torch_cuda_randn(count, seed, sampling::TorchRandnPrecision::Float32);
-}
-
-}  // namespace engine::models::irodori_tts
+}  // namespace engine::sampling

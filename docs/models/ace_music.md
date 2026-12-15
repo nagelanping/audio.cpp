@@ -16,6 +16,28 @@ build/debug/bin/audiocpp_cli --task gen --family ace_music \
 For vocals, supply lyrics with `--request-option 'lyrics=...'`. Section labels
 such as `[Verse]` and `[Chorus]` may be included.
 
+## Offline batching
+
+**Native offline batching is experimental.**
+
+Send multiple songs to an offline ACE Music session with `POST /v1/tasks/batch`.
+Use the configured server model ID in `model`.
+
+```json
+{
+  "model": "ace",
+  "requests": [
+    {"text": "Acoustic folk duet", "options": {"lyrics": "We follow the river home", "duration_sec": 30, "seed": 7}},
+    {"text": "Instrumental jazz trio", "options": {"duration_sec": 30, "seed": 42}}
+  ]
+}
+```
+
+Songs with the same `loop_depth` share a music-token generation graph in groups
+of up to four. Planning, text encoding and rendering run per song. Group songs
+of similar length for best throughput. Each result carries its original request
+index. A fixed seed can produce different music at different batch sizes.
+
 ## Model
 
 | Field | Value |
@@ -49,6 +71,8 @@ lines from Q4_0 and all eight from Q8_0.
 | `num_inference_steps` | positive integer | `15` | Diffusion solver intervals. |
 | `sampler_mode` | `ab3`, `euler` | `ab3` | Diffusion integration method. |
 | `loop_depth` | `1`, `2`, `3` | `2` | Visits to the shared language-model core. |
+| `stream_chunk_policy` | `fixed`, `grow` | `fixed` | Streaming only. Use `grow` to receive the first audio sooner. |
+| `stream_frames_per_event` | integer, 32–768 | `768` | Streaming render window in music frames, including overlap. One frame is 40 ms. |
 | `generate_score` | bool | `false` | Generate an ABC score before music tokens. |
 
 ## Session Options (use with `--session-option`)
@@ -60,9 +84,14 @@ lines from Q4_0 and all eight from Q8_0.
 | `text_encoder_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Caption and lyric encoder storage, independently of the LLM and DiT. |
 | `vae_weight_type` | `native`, `f16`, `f32` | `native` | Waveform decoder matrix and convolution storage. F32 requires `exec_plan.decoder.impl=ggml`; cuDNN and ANE require FP16. |
 | `mem_saver` | bool | `false` | Shortcut for CPU text encoding and decoder tiles capped at 64 latent frames. |
-| `decoder_direct_output_conv` | bool | `false` | Direct convolution for the waveform decoder output layer. Requires CUDA and `exec_plan.decoder.impl=ggml`; faster decoding with slightly higher peak VRAM. |
+| `kv_cache_alignment` | integer, 1–24576 | `256` on CUDA, HIP and Vulkan, `64` on Metal, `1` elsewhere | Aligns AR KV capacity in tokens for grouped flash attention. Set `1` to disable padding. Padding can change generated tokens and must fit the context. |
+| `perf_mode` | `off`, `cuda_perf` | `off` | On CUDA, `cuda_perf` enables packed projections and, for offline generation, pipeline overlap. Explicit session options override either setting. |
+| `packed_projections` | bool | `false` | Pack language-model feed-forward and Gated DeltaNet input projections at load time. Can change generated tokens. |
+| `pipeline_overlap` | bool | `false` | Generate music tokens while rendering the previous window on a worker thread. Requires offline CUDA inference. |
+| `decoder_implicit_gemm` | bool | `true` | Enables implicit GEMM for the GGML decoder on Vulkan, on CUDA/HIP with FP32 inputs and FP16 weights, and on Metal with FP32 inputs and input channels divisible by 32. Set `false` to use tiled im2col. `decoder_direct_output_conv` takes precedence for the final layer. |
+| `decoder_direct_output_conv` | bool | `false` | Uses direct convolution for the final 7×7 layer only. Requires CUDA and `exec_plan.decoder.impl=ggml`. |
 | `decoder_tile_frames` | integer, 33–128 | `128` | Decoder tile length including its 32-frame overlap. Smaller tiles reduce memory and repeat more context computation. Capped at 64 by `mem_saver`. |
-| `exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `decoder.impl` is `ggml`, `cudnn`, or `ane`. |
+| `exec_plan` | JSON | `{}` | `text_encoder.backend` selects CPU or the model backend; `text_encoder.impl` is `ggml`. `text_embedding.backend` defaults to `cpu` on CUDA/HIP and follows the text encoder elsewhere. `decoder.impl` is `ggml`, `cudnn`, or `ane`. |
 
 Weight controls do not change activation or accumulation precision. Biases, normalization
 and other control tensors keep their existing loading rules. Expanding a quantized or
@@ -75,6 +104,12 @@ For example, keep the LLM and DiT at package precision and use F32 VAE weights:
 --session-option dit_weight_type=native \
 --session-option vae_weight_type=f32 \
 --session-option 'exec_plan={"decoder":{"impl":"ggml"}}'
+```
+
+On CUDA and HIP, the GGML decoder uses implicit GEMM for FP16 weights by default. The prompt and lyrics embedding tables default to CPU memory while the encoder layers stay on the GPU. To keep the tables on the GPU as well, use the following option on CUDA or replace `cuda` with `hip` on HIP.
+
+```bash
+--session-option 'exec_plan={"text_embedding":{"backend":"cuda"}}'
 ```
 
 For lower Q8 VRAM usage, add `--session-option mem_saver=true`. Equivalent
@@ -92,11 +127,10 @@ CUDA selects the cuDNN decoder when built with
 `GGML_CUDA_CUDNN_CONV2D=ON`. Other builds use GGML. Explicit cuDNN selection
 requires a CUDA backend and a build with cuDNN support.
 
-To opt into the faster CUDA output convolution without cuDNN:
-
-```bash
---session-option 'exec_plan={"decoder":{"impl":"ggml"}}' --session-option decoder_direct_output_conv=true
-```
+Leave `decoder_direct_output_conv=false` when using implicit GEMM. In a 300-second
+Q8_0 song test with lyrics on an RTX 5090, enabling direct output increased mean
+session time from 50.83 s to 51.58 s (+1.48%). With `decoder_implicit_gemm=false`,
+direct output can still speed up the final layer compared with im2col.
 
 On Apple Silicon with ANE support enabled, select the experimental FP16 ANE
 decoder explicitly while running the model on Metal:
@@ -110,10 +144,24 @@ the same shape reuse them. Inverse STFT still runs on CPU.
 
 ## Streaming
 
+**The `grow` streaming policy is experimental.** The default is `fixed`.
+
 Streaming renders overlapping latent windows while music tokens are generated.
 Audio is emitted once enough context is available; it does not start on the
 first music token. The CLI saves the completed result to `--out`. Server
 streaming consumers receive audio packets during generation.
+
+By default, the first render waits for 768 music tokens or the end of the song.
+Set `--request-option stream_frames_per_event=128` to use a smaller window.
+The overlap is half the window rounded down, capped at 256 frames. A render
+can emit multiple audio packets.
+
+With `--mode streaming --request-option stream_chunk_policy=grow`, rendering
+starts at 32 tokens and holds back 16 for crossfading. The first packet contains
+640 ms of audio for a song longer than 32 tokens. The window doubles up to
+`stream_frames_per_event`. With the default size, subsequent renders start at
+64, 128, 256, 512 and 768 total tokens, then every 512 tokens. The extra
+renders increase generation time and can change the sound for the same seed.
 
 The optional upstream speculative drafter is not used.
 

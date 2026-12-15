@@ -8,35 +8,89 @@
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
+#include "engine/framework/runtime/streaming_audio.h"
 #include "engine/framework/runtime/streaming_tts_session.h"
 #include "engine/framework/sampling/hf_sampler.h"
-#include "engine/framework/text/utf8.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
 #include <functional>
+#include <future>
 #include <limits>
+#include <mutex>
+#include <numeric>
 #include <random>
 #include <regex>
 #include <sstream>
+#include <string_view>
+#include <thread>
 
 namespace engine::models::ace_music {
 namespace {
 
 constexpr const char * kFamily = "ace_music";
+constexpr int64_t kMaxWindowFrames = 768;
+
+// One renderer, with at most one outstanding window per song.
+class RenderWorker {
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::deque<std::packaged_task<void()>> jobs_;
+    bool stopping_ = false;
+    std::thread thread_;
+
+public:
+    RenderWorker() : thread_([this] {
+        for (;;) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            ready_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+            if (jobs_.empty())
+                return;
+            auto job = std::move(jobs_.front());
+            jobs_.pop_front();
+            lock.unlock();
+            job();
+        }
+    }) {}
+
+    ~RenderWorker() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+        }
+        ready_.notify_one();
+        thread_.join();
+    }
+
+    std::future<void> submit(std::packaged_task<void()> job) {
+        auto done = job.get_future();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            jobs_.push_back(std::move(job));
+        }
+        ready_.notify_one();
+        return done;
+    }
+};
 
 class Session final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession,
-                      public runtime::StreamingTtsSessionBase {
+                      public runtime::IBatchedOfflineVoiceTaskSession, public runtime::StreamingTtsSessionBase {
     runtime::TaskSpec task_;
     std::shared_ptr<const Assets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     std::unique_ptr<core::ExecutionContext> encoder_execution_;
+    int64_t kv_cache_alignment_ = 1;
     std::unique_ptr<LanguageModel> lm_;
     std::unique_ptr<TextEncoders> encoders_;
+    std::unique_ptr<core::ExecutionContext> render_execution_;
     std::unique_ptr<Denoiser> dit_;
     std::unique_ptr<Decoder> decoder_;
     std::vector<float> silence_;
+    std::unique_ptr<RenderWorker> render_worker_;
     sampling::TorchCudaSamplingPolicy sampling_policy_;
     sampling::HfSamplerScratch scratch_;
     int32_t music_first_ = 0, music_last_ = 0, think_end_ = 0, eos_ = 0, im_end_ = 0, text_limit_ = 0;
@@ -48,6 +102,41 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         return *id;
     }
 
+    int32_t sample(std::vector<float> & scores, const std::vector<int32_t> & generated,
+                   const std::string & stage, uint64_t seed, std::mt19937 & random, int32_t offset) {
+        sampling::HfSamplingOptions options;
+        options.temperature = stage == "abc" ? .7F : 1.0F;
+        options.top_k = stage == "music" ? 100 : 30;
+        options.top_p = stage == "music" ? .95F : .9F;
+        const auto penalty = stage == "music" ? 1.2F : stage == "abc" ? 1.005F : 1.0F;
+        const size_t window = stage == "music" ? 50 : stage == "abc" ? 100 : 0;
+        if (stage == "music") {
+            for (size_t id = 0; id < scores.size(); ++id) {
+                const auto original_id = static_cast<int32_t>(id) + offset;
+                if ((original_id < music_first_ || original_id > music_last_) &&
+                    original_id != eos_ && original_id != im_end_)
+                    scores[id] = -std::numeric_limits<float>::infinity();
+            }
+        } else if (stage == "abc") {
+            std::fill(scores.begin() + text_limit_, scores.end(), -std::numeric_limits<float>::infinity());
+        }
+        // ACE Music applies the penalty once per occurrence in its sliding
+        // window, rather than HF's once-per-distinct-token convention.
+        for (size_t j = generated.size() > window ? generated.size() - window : 0;
+             window && j < generated.size(); ++j) {
+            auto & value = scores[static_cast<size_t>(generated[j] - offset)];
+            value = value < 0 ? value * penalty : value / penalty;
+        }
+        sampling::HfTorchSamplingState state;
+        state.policy = &sampling_policy_;
+        state.seed = seed;
+        state.call_index = generated.size();
+        state.population_size = assets_->language_model.vocab_size;
+        state.token_index_offset = offset;
+        return sampling::HfSampler().sample(scores, {}, options, scratch_, random,
+            sampling_policy_.cuda_fast_path ? &state : nullptr, "ACE Music " + stage) + offset;
+    }
+
     std::vector<int32_t> sample_stage(const std::string & prefix, const std::string & stage,
                                      uint64_t seed, int64_t depth, int64_t maximum,
                                      const std::function<void(int32_t, bool)> & consume = {}) {
@@ -56,41 +145,16 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             throw runtime::InvalidRequestError("ACE Music prompt and generation exceed the 24576-token context");
         const auto offset = stage == "music" ? std::min({music_first_, eos_, im_end_}) : 0;
         const auto count = stage == "music" ? std::max({music_last_, eos_, im_end_}) - offset + 1 : 0;
-        auto scores = lm_->prefill(ids, depth, static_cast<int64_t>(ids.size()) + maximum, offset, count);
+        const auto required = static_cast<int64_t>(ids.size()) + maximum;
+        // Align only storage. The attention mask and generation limit exclude padding.
+        const auto capacity = (required + kv_cache_alignment_ - 1) / kv_cache_alignment_ * kv_cache_alignment_;
+        if (capacity > 24576)
+            throw runtime::InvalidRequestError("ACE Music kv_cache_alignment exceeds the 24576-token context after padding");
+        auto scores = lm_->prefill(ids, depth, capacity, offset, count);
         std::vector<int32_t> generated;
         std::mt19937 random(static_cast<uint32_t>(seed));
-        sampling::HfSamplingOptions options;
-        options.temperature = stage == "abc" ? .7F : 1.0F;
-        options.top_k = stage == "music" ? 100 : 30;
-        options.top_p = stage == "music" ? .95F : .9F;
-        const auto penalty = stage == "music" ? 1.2F : stage == "abc" ? 1.005F : 1.0F;
-        const size_t window = stage == "music" ? 50 : stage == "abc" ? 100 : 0;
         for (int64_t i = 0; i < maximum; ++i) {
-            if (stage == "music") {
-                for (size_t id = 0; id < scores.size(); ++id) {
-                    const auto original_id = static_cast<int32_t>(id) + offset;
-                    if ((original_id < music_first_ || original_id > music_last_) &&
-                        original_id != eos_ && original_id != im_end_)
-                        scores[id] = -std::numeric_limits<float>::infinity();
-                }
-            } else if (stage == "abc") {
-                std::fill(scores.begin() + text_limit_, scores.end(), -std::numeric_limits<float>::infinity());
-            }
-            // ACE Music applies the penalty once per occurrence in its sliding
-            // window, rather than HF's once-per-distinct-token convention.
-            for (size_t j = generated.size() > window ? generated.size() - window : 0;
-                 window && j < generated.size(); ++j) {
-                auto & value = scores[static_cast<size_t>(generated[j] - offset)];
-                value = value < 0 ? value * penalty : value / penalty;
-            }
-            sampling::HfTorchSamplingState state;
-            state.policy = &sampling_policy_;
-            state.seed = seed;
-            state.call_index = static_cast<uint64_t>(i);
-            state.population_size = assets_->language_model.vocab_size;
-            state.token_index_offset = offset;
-            const auto selected = sampling::HfSampler().sample(scores, {}, options, scratch_, random,
-                sampling_policy_.cuda_fast_path ? &state : nullptr, "ACE Music " + stage) + offset;
+            const auto selected = sample(scores, generated, stage, seed, random, offset);
             generated.push_back(selected);
             const bool finished = selected == eos_ || selected == im_end_ ||
                                   (stage == "plan" && selected == think_end_) || i + 1 == maximum;
@@ -122,6 +186,16 @@ public:
     void prepare(const runtime::SessionPreparationRequest &) override {
         if (!lm_) {
             auto & execution = execution_context();
+            // BackendType::Cuda also covers MUSA, which does not build the CUDA kernels.
+            const bool cuda = execution.backend_type() == core::BackendType::Cuda &&
+                std::string_view(ggml_backend_name(execution.backend())).rfind("CUDA", 0) == 0;
+            const bool cuda_hip = cuda || execution.backend_type() == core::BackendType::Hip;
+            const int default_alignment = (cuda_hip || execution.backend_type() == core::BackendType::Vulkan) ? 256 :
+                execution.backend_type() == core::BackendType::Metal ? 64 : 1;
+            kv_cache_alignment_ = runtime::parse_positive_i64_option(
+                options().options, {"kv_cache_alignment"}, default_alignment);
+            if (kv_cache_alignment_ > 24576)
+                throw std::invalid_argument("ACE Music kv_cache_alignment must not exceed 24576");
             const auto llm_storage = assets::parse_tensor_storage_type(
                 runtime::find_option(options().options, {"llm_weight_type"}).value_or("native"));
             const auto dit_storage = assets::parse_tensor_storage_type(
@@ -143,9 +217,13 @@ public:
                                                {"ane", {core::BackendType::Metal}, {}, {}, {}},
 #endif
                                                }},
+                 {"text_embedding", "ggml", {{"ggml", {core::BackendType::Cpu, execution.backend_type()}, {}, {}, {}}}},
                  {"text_encoder", "ggml", {{"ggml", {execution.backend_type(), core::BackendType::Cpu}, {}, {}, {}}}}});
             const auto mem_saver = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"mem_saver"}).value_or("false"), "mem_saver");
+            const bool implicit_gemm = runtime::parse_bool_option(
+                runtime::find_option(options().options, {"decoder_implicit_gemm"}).value_or("true"),
+                "decoder_implicit_gemm");
             const auto direct_output_conv = runtime::parse_bool_option(
                 runtime::find_option(options().options, {"decoder_direct_output_conv"}).value_or("false"),
                 "decoder_direct_output_conv");
@@ -156,17 +234,42 @@ public:
             std::unique_ptr<core::ExecutionContext> encoder_execution;
             const auto encoder_backend = mem_saver ? core::BackendType::Cpu :
                 plan.at("text_encoder").backend.value_or(execution.backend_type());
-            if (encoder_backend == core::BackendType::Cpu && execution.backend_type() != core::BackendType::Cpu)
+            const auto embedding_backend = plan.at("text_embedding").backend.value_or(
+                cuda_hip ? core::BackendType::Cpu : encoder_backend);
+            if (embedding_backend != encoder_backend && embedding_backend != core::BackendType::Cpu)
+                throw std::invalid_argument("ACE Music text_embedding.backend must match the text encoder or be cpu");
+            if (embedding_backend == core::BackendType::Cpu && execution.backend_type() != core::BackendType::Cpu)
                 encoder_execution = std::make_unique<core::ExecutionContext>(
                     core::BackendConfig{core::BackendType::Cpu, 0, execution.config().threads});
             if (mem_saver)
                 tile_frames = std::min<int64_t>(tile_frames, 64);
-            auto lm = std::make_unique<LanguageModel>(execution, assets_, llm_storage);
-            auto encoders = std::make_unique<TextEncoders>(encoder_execution ? *encoder_execution : execution, assets_, encoder_storage);
-            auto dit = std::make_unique<Denoiser>(execution, assets_, dit_storage);
-            auto decoder = std::make_unique<Decoder>(execution, assets_,
+            const auto perf_mode = runtime::find_option(options().options, {"perf_mode"}).value_or("off");
+            if (perf_mode != "off" && perf_mode != "cuda_perf")
+                throw runtime::InvalidRequestError("ACE Music perf_mode must be off or cuda_perf");
+            const bool cuda_perf = perf_mode == "cuda_perf";
+            if (cuda_perf && !cuda)
+                throw runtime::InvalidRequestError("ACE Music cuda_perf requires CUDA");
+            const bool offline = task_.mode == runtime::RunMode::Offline;
+            const bool packed_projections = runtime::parse_bool_option(
+                runtime::find_option(options().options, {"packed_projections"}).value_or(cuda_perf ? "true" : "false"),
+                "packed_projections");
+            const bool pipeline_overlap = runtime::parse_bool_option(
+                runtime::find_option(options().options, {"pipeline_overlap"}).value_or(cuda_perf && offline ? "true" : "false"),
+                "pipeline_overlap");
+            if (pipeline_overlap && (!offline || !cuda))
+                throw runtime::InvalidRequestError("ACE Music pipeline_overlap requires offline CUDA inference");
+            auto lm = std::make_unique<LanguageModel>(execution, assets_, llm_storage, packed_projections);
+            auto & tower = encoder_execution && encoder_backend == core::BackendType::Cpu ? *encoder_execution : execution;
+            auto encoders = std::make_unique<TextEncoders>(tower, assets_, encoder_storage,
+                embedding_backend != encoder_backend ? encoder_execution.get() : nullptr);
+            if (pipeline_overlap)
+                render_execution_ = std::make_unique<core::ExecutionContext>(execution.config());
+            auto & renderer = render_execution_ ? *render_execution_ : execution;
+            auto dit = std::make_unique<Denoiser>(renderer, assets_, dit_storage);
+            auto decoder = std::make_unique<Decoder>(renderer, assets_,
                 plan.at("decoder").impl == "ane" ? DecoderImpl::Ane :
-                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml, tile_frames, direct_output_conv, vae_storage);
+                plan.at("decoder").impl == "cudnn" ? DecoderImpl::Cudnn : DecoderImpl::Ggml,
+                tile_frames, direct_output_conv, vae_storage, implicit_gemm);
             silence_ = assets_->dit->require_f32("silence_latents", {1, 10000, 128});
             sampling_policy_ = sampling::resolve_torch_cuda_sampling_policy(execution.backend_type(),
                 execution.config().device, "ace_music.rng", "ACE Music",
@@ -178,6 +281,8 @@ public:
             think_end_ = token("</think>");
             eos_ = text_limit_ = token("<|endoftext|>");
             im_end_ = token("<|im_end|>");
+            if (pipeline_overlap)
+                render_worker_ = std::make_unique<RenderWorker>();
             lm_ = std::move(lm);
             encoder_execution_ = std::move(encoder_execution);
             encoders_ = std::move(encoders);
@@ -193,16 +298,70 @@ public:
         return generate(request, false);
     }
 
+    std::vector<runtime::TaskResult> run_batch(const std::vector<runtime::TaskRequest> & requests) override {
+        std::vector<runtime::TaskResult> results(requests.size());
+        run_batch(requests, [&](size_t i, runtime::TaskResult result) { results[i] = std::move(result); });
+        return results;
+    }
+
+    void run_batch(const std::vector<runtime::TaskRequest> & requests, const ResultCallback & on_result) override {
+        if (task_.mode != runtime::RunMode::Offline)
+            throw runtime::InvalidRequestError("ACE Music batching requires offline mode");
+        std::vector<size_t> order(requests.size());
+        std::iota(order.begin(), order.end(), 0);
+        const auto depth = [&](size_t i) {
+            return runtime::parse_int_option(requests[i].options, {"loop_depth"}).value_or(assets_->default_loop_depth);
+        };
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return depth(a) < depth(b); });
+        for (size_t first = 0; first < order.size();) {
+            const auto started = std::chrono::steady_clock::now();
+            std::vector<Song> songs;
+            for (size_t i = first; i < order.size() && songs.size() < LanguageModel::max_batch_size && depth(order[i]) == depth(order[first]); ++i)
+                songs.push_back(plan_song(requests[order[i]]));
+            generate_music(songs, false, started);
+            for (auto & song : songs)
+                on_result(order[first++], std::move(song.result));
+        }
+    }
+
 private:
     runtime::TaskResult generate_stream(const runtime::TaskRequest & request) override { return generate(request, true); }
     void reset_stream_state() override {}
 
+    struct Song {
+        std::string prefix, solver;
+        uint32_t seed;
+        int64_t depth, maximum, steps;
+        TextConditioning text;
+        runtime::TaskResult result;
+        std::vector<int32_t> codes;
+        std::vector<float> retained, pending;
+        int64_t committed = 0;
+        int64_t rendered = 0;
+    };
+
     runtime::TaskResult generate(const runtime::TaskRequest & request, bool streaming) {
+        const auto started = std::chrono::steady_clock::now();
+        std::vector<Song> songs;
+        const auto policy = streaming
+            ? runtime::parse_streaming_audio_chunk_policy(
+                  runtime::find_option(request.options, {"stream_chunk_policy"}).value_or("fixed"))
+            : runtime::StreamingAudioChunkPolicy::Fixed;
+        const auto frames = streaming
+            ? runtime::parse_int_option(request.options, {"stream_frames_per_event"}).value_or(kMaxWindowFrames)
+            : kMaxWindowFrames;
+        if (frames < 32 || frames > kMaxWindowFrames)
+            throw runtime::InvalidRequestError("ACE Music stream_frames_per_event must be between 32 and 768");
+        songs.push_back(plan_song(request));
+        generate_music(songs, streaming, started, policy, frames);
+        return std::move(songs.front().result);
+    }
+
+    Song plan_song(const runtime::TaskRequest & request) {
         require_prepared("ACE Music generation");
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "ACE Music");
         if (!request.text_input || request.text_input->text.empty() || request.audio_input)
             throw runtime::InvalidRequestError("ACE Music requires a caption as text and does not accept audio input");
-        const auto started = std::chrono::steady_clock::now();
         const auto seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(42);
         const auto duration = runtime::parse_positive_finite_float_option(request.options, {"duration_sec"}).value_or(30);
         const auto depth = runtime::parse_int_option(request.options, {"loop_depth"}).value_or(assets_->default_loop_depth);
@@ -216,7 +375,7 @@ private:
         if (lyrics.empty())
             lyrics = "[Instrumental]";
         const std::string user = "# Caption\n" + request.text_input->text + "\n\n# Lyric\n" + lyrics + "\n";
-        if (text::utf8_codepoint_count(user, "ACE Music prompt") > 4096)
+        if (text::count_codepoints(user) > 4096)
             throw runtime::InvalidRequestError("ACE Music caption and lyrics must fit a 4096-character prompt");
         const auto chat = "<|im_start|>system\n# Instruction\nGenerate audio semantic tokens based on the given conditions:<|im_end|>\n"
             "<|im_start|>user\n" + user + "\n\n# Reference\nnone\nuse_abc: " + (score ? "true" : "false") +
@@ -274,22 +433,32 @@ private:
         }
         prefix += "\n\n";
         const auto maximum = static_cast<int64_t>(std::floor(duration * 25));
-        std::vector<int32_t> codes;
-        const auto text = encoders_->encode(prompt, lyric);
-        runtime::TaskResult result;
-        result.audio_output = runtime::AudioBuffer{48000, 2, {}};
-        std::vector<float> retained, pending;
-        int64_t committed = 0;
+        Song song;
+        song.prefix = std::move(prefix);
+        song.solver = solver;
+        song.seed = seed;
+        song.depth = depth;
+        song.maximum = maximum;
+        song.steps = steps;
+        song.text = encoders_->encode(prompt, lyric);
+        song.result.audio_output = runtime::AudioBuffer{48000, 2, {}};
+        return song;
+    }
+
+    void generate_music(std::vector<Song> & songs, bool streaming, std::chrono::steady_clock::time_point started,
+                        runtime::StreamingAudioChunkPolicy policy = runtime::StreamingAudioChunkPolicy::Fixed,
+                        int64_t window_frames = kMaxWindowFrames) {
+        const auto max_overlap = std::min<int64_t>(256, window_frames / 2);
         bool first_audio = true;
-        const auto publish = [&](std::vector<float> samples, bool final) {
+        const auto publish = [&](Song & song, std::vector<float> samples, bool final) {
             if (samples.empty())
                 return;
-            if (first_audio) {
+            if (song.committed == 0 && first_audio) {
                 debug::timing_log_scalar("session.ttfa_ms", debug::elapsed_ms(started));
                 first_audio = false;
             }
             runtime::AudioBuffer packet{48000, 2, std::move(samples)};
-            runtime::append_audio_buffer(*result.audio_output, packet);
+            runtime::append_audio_buffer(*song.result.audio_output, packet);
             if (streaming && stream_event_sink()) {
                 runtime::StreamEvent event;
                 event.audio_output = std::move(packet);
@@ -297,33 +466,14 @@ private:
                 stream_event_sink()(event);
             }
         };
-        sample_stage(prefix, "music", uint64_t(seed) + 1, depth, maximum, [&](int32_t id, bool final) {
-            if (id >= music_first_ && id <= music_last_)
-                codes.push_back(id - music_first_);
-            if (final && codes.size() < 2)
-                throw std::runtime_error("ACE Music language model generated fewer than two music frames");
-            const auto previous = static_cast<int64_t>(retained.size() / 128);
-            const auto overlap = std::min<int64_t>(previous, 256);
-            const auto start = previous - overlap;
-            if (!final && static_cast<int64_t>(codes.size()) < start + 768)
-                return;
-            if (static_cast<int64_t>(codes.size()) == previous) {
-                if (final) {
-                    publish(std::move(pending), true);
-                    pending.clear();
-                }
-                return;
-            }
-            const auto end = std::min<int64_t>(static_cast<int64_t>(codes.size()), start + 768);
-            RenderRequest window;
-            window.music_tokens.assign(codes.begin() + start, codes.begin() + end);
-            window.reference.assign(retained.begin() + start * 128, retained.end());
-            window.redo = std::min<int64_t>(overlap, 16);
-            window.seed = seed;
-            window.steps = steps;
-            window.solver = solver;
-            const auto latent = render_latents(*dit_, text, silence_, window);
-            const auto stable_end = final ? end : end - 256;
+        const auto render = [&](Song & song, const RenderRequest & window, int64_t start, int64_t end, bool final) {
+            auto & committed = song.committed;
+            auto & pending = song.pending;
+            auto & retained = song.retained;
+            const auto latent = render_latents(*dit_, song.text, silence_, window);
+            // Keep half of a short window for the next crossfade.
+            const auto holdback = std::min(max_overlap, (end - start) / 2);
+            const auto stable_end = final ? end : end - holdback;
             const auto stable_samples = static_cast<size_t>((stable_end * 1920 - committed) * 2);
             const auto fade = pending.size() / 2;
             size_t offset = 0;
@@ -337,7 +487,7 @@ private:
                         pcm[2 * i + channel] = (1 - weight) * pending[2 * frame + channel] + weight * pcm[2 * i + channel];
                 }
                 const auto count = std::min(pcm.size(), offset < stable_samples ? stable_samples - offset : size_t{0});
-                publish({pcm.begin(), pcm.begin() + count}, final && offset + count == stable_samples);
+                publish(song, {pcm.begin(), pcm.begin() + count}, final && offset + count == stable_samples);
                 next_pending.insert(next_pending.end(), pcm.begin() + count, pcm.end());
                 offset += pcm.size();
             });
@@ -345,10 +495,116 @@ private:
             committed = stable_end * 1920;
             retained.resize(static_cast<size_t>(start * 128));
             retained.insert(retained.end(), latent.begin(), latent.end());
-        });
+        };
+        // A packaged-task future does not wait on destruction. Drain before
+        // request-owned buffers disappear if token generation throws.
+        struct PendingRender {
+            std::future<void> done;
+            ~PendingRender() {
+                if (done.valid())
+                    done.wait();
+            }
+        };
+        std::vector<PendingRender> pending_renders(songs.size());
+        const auto consume = [&](Song & song, int32_t id, bool final) {
+            auto & codes = song.codes;
+            if (id >= music_first_ && id <= music_last_)
+                codes.push_back(id);
+            if (final && codes.size() < 2)
+                throw std::runtime_error("ACE Music language model generated fewer than two music frames");
+            const auto previous = song.rendered;
+            const auto overlap = std::min(previous, max_overlap);
+            const auto start = previous - overlap;
+            // Grow cumulative render boundaries, then advance by the window minus its overlap.
+            const auto target = policy == runtime::StreamingAudioChunkPolicy::Grow && previous < window_frames
+                ? std::min(window_frames, previous == 0 ? 32 : previous * 2)
+                : start + window_frames;
+            if (!final && static_cast<int64_t>(codes.size()) < target)
+                return;
+            auto & done = pending_renders[&song - songs.data()].done;
+            if (done.valid()) done.get();
+            if (static_cast<int64_t>(codes.size()) == previous) {
+                if (final) {
+                    publish(song, std::move(song.pending), true);
+                    song.pending.clear();
+                }
+                return;
+            }
+            const auto end = std::min<int64_t>(static_cast<int64_t>(codes.size()), target);
+            RenderRequest window;
+            window.music_tokens.assign(codes.begin() + start, codes.begin() + end);
+            for (auto & token : window.music_tokens) token -= music_first_;
+            window.reference.assign(song.retained.begin() + start * 128, song.retained.end());
+            window.redo = std::min<int64_t>(overlap, 16);
+            window.seed = song.seed;
+            window.steps = song.steps;
+            window.solver = song.solver;
+            song.rendered = end;
+            if (render_worker_ && (!final || songs.size() > 1)) {
+                done = render_worker_->submit(std::packaged_task<void()>(
+                    [&, window = std::move(window), start, end, final] { render(song, window, start, end, final); }));
+            } else {
+                render(song, window, start, end, final);
+            }
+        };
+        if (songs.size() == 1) {
+            auto & song = songs.front();
+            sample_stage(song.prefix, "music", uint64_t(song.seed) + 1, song.depth, song.maximum,
+                         [&](int32_t id, bool final) { consume(song, id, final); });
+        } else {
+            decode_batch(songs, consume);
+        }
+        for (auto & pending : pending_renders)
+            if (pending.done.valid()) pending.done.get();
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
-        debug::trace_log_scalar("ace_music.audio.frames", codes.size());
-        return result;
+        for (const auto & song : songs)
+            debug::trace_log_scalar("ace_music.audio.frames", song.codes.size());
+    }
+
+    void decode_batch(std::vector<Song> & songs, const std::function<void(Song &, int32_t, bool)> & consume) {
+        const auto offset = std::min({music_first_, eos_, im_end_});
+        const auto count = std::max({music_last_, eos_, im_end_}) - offset + 1;
+        const auto batch = songs.size();
+        std::vector<std::vector<int32_t>> prompts;
+        std::vector<std::mt19937> random;
+        int64_t common = 24576, limit = 0;
+        for (const auto & song : songs) {
+            prompts.push_back(assets_->lm_tokenizer->encode(song.prefix, true));
+            const auto length = static_cast<int64_t>(prompts.back().size());
+            common = std::min(common, length);
+            limit = std::max(limit, length + song.maximum);
+            random.emplace_back(song.seed + 1);
+        }
+        const auto capacity = (limit + kv_cache_alignment_ - 1) / kv_cache_alignment_ * kv_cache_alignment_;
+        if (capacity > 24576)
+            throw runtime::InvalidRequestError("ACE Music batch exceeds the 24576-token context");
+        // All lanes share positions. Complete longer prompts by teacher forcing their suffixes.
+        std::vector<int32_t> tokens;
+        for (const auto & prompt : prompts)
+            tokens.insert(tokens.end(), prompt.begin(), prompt.begin() + common);
+        debug::trace_log_scalar("ace_music.lm.batch_size", batch);
+        auto logits = lm_->prefill(tokens, songs.front().depth, capacity, offset, count, batch);
+        std::vector<int32_t> next(batch, eos_);
+        std::vector<bool> finished(batch);
+        std::vector<float> scores(count);
+        size_t remaining = batch;
+        for (int64_t pos = common; remaining; ++pos) {
+            for (size_t i = 0; i < batch; ++i) {
+                if (finished[i]) continue;
+                if (pos < static_cast<int64_t>(prompts[i].size())) {
+                    next[i] = prompts[i][pos];
+                    continue;
+                }
+                auto & song = songs[i];
+                std::copy_n(logits.begin() + i * count, count, scores.begin());
+                next[i] = sample(scores, song.codes, "music", uint64_t(song.seed) + 1, random[i], offset);
+                finished[i] = next[i] == eos_ || next[i] == im_end_ ||
+                              static_cast<int64_t>(song.codes.size()) + 1 == song.maximum;
+                consume(song, next[i], finished[i]);
+                if (finished[i]) --remaining;
+            }
+            if (remaining) logits = lm_->step(next);
+        }
     }
 };
 

@@ -47,6 +47,26 @@
         "required": false
       },
       {
+        "name": "stream_chunk_policy",
+        "type": "enum",
+        "description": "Streaming only. Fixed uses stream_frames_per_event throughout. Grow starts at 32 music tokens and doubles up to that limit.",
+        "values": [
+          "fixed",
+          "grow"
+        ],
+        "default": "fixed",
+        "required": false
+      },
+      {
+        "name": "stream_frames_per_event",
+        "type": "int",
+        "description": "Streaming render window in music frames, including overlap. One frame is 40 ms. Audio packets may be smaller.",
+        "min": 32,
+        "max": 768,
+        "default": 768,
+        "required": false
+      },
+      {
         "name": "seed",
         "type": "int",
         "description": "Generation seed.",
@@ -90,6 +110,41 @@
         "type": "bool",
         "description": "Shortcut for CPU text encoding and waveform decoder tiles capped at 64 latent frames. Independent controls are exec_plan.text_encoder.backend and decoder_tile_frames.",
         "default": false,
+        "required": false
+      },
+      {
+        "name": "kv_cache_alignment",
+        "type": "int",
+        "description": "AR KV cache capacity alignment in tokens. Defaults to 256 on CUDA, HIP and Vulkan, 64 on Metal, and 1 elsewhere. Set 1 to disable padding. Padding can change generated tokens.",
+        "required": false,
+        "min": 1,
+        "max": 24576
+      },
+      {
+        "name": "perf_mode",
+        "type": "enum",
+        "values": ["off", "cuda_perf"],
+        "description": "CUDA preset enabling packed_projections and, for offline generation, pipeline_overlap. Explicit session options override the preset.",
+        "default": "off",
+        "required": false
+      },
+      {
+        "name": "packed_projections",
+        "type": "bool",
+        "description": "Pack language-model feed-forward and Gated DeltaNet input projections at load time. Can change generated tokens. Off unless enabled by cuda_perf.",
+        "required": false
+      },
+      {
+        "name": "pipeline_overlap",
+        "type": "bool",
+        "description": "Generate music tokens while rendering the previous window on a worker thread. Requires offline CUDA inference. Off unless enabled by cuda_perf.",
+        "required": false
+      },
+      {
+        "name": "decoder_implicit_gemm",
+        "type": "bool",
+        "description": "Use implicit GEMM for GGML decoder convolutions on Vulkan, on CUDA/HIP with FP32 inputs and FP16 weights, and on Metal with FP32 inputs and input channels divisible by 32. decoder_direct_output_conv takes precedence for the final layer.",
+        "default": true,
         "required": false
       },
       {
@@ -143,7 +198,7 @@
       {
         "name": "exec_plan",
         "type": "string",
-        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. decoder.impl is ggml, cudnn, or ane. Explicit ane requires Metal on an Apple Silicon build with ANE enabled. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
+        "description": "JSON execution plan. text_encoder.impl is ggml; its backend defaults to the model backend and may be cpu. text_embedding.backend defaults to cpu on CUDA/HIP and follows the text encoder elsewhere. It may be cpu or match the text encoder backend. decoder.impl is ggml, cudnn, or ane. Explicit ane requires Metal on an Apple Silicon build with ANE enabled. CUDA defaults to cudnn when compiled with GGML_CUDA_CUDNN_CONV2D; other builds use ggml. Explicit cudnn requires CUDA and compiled support.",
         "default": "{}",
         "required": false
       }
