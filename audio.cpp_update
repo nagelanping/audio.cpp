@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 set -euo pipefail
-cd "${0:A:h}"
+cd /home/Si/AI/audio.cpp
 
 if [[ "$(git branch --show-current)" != personal ]]; then
     print -u2 "Run this script on the personal branch."
@@ -47,8 +47,8 @@ if ! scripts/build_linux.sh \
     --backend cuda --cuda-arch 120 --build-type Release --ccache \
     --model-set custom --models fish_drama3,fish_audio --jobs 4 \
     --target audiocpp_cli --target audiocpp_server --target audiocpp_gguf "$@"; then
-    print -u2 "❌ 构建失败。已保留构建文件，可增量重试。"
+    print -u2 "[ERROR] audio.cpp 构建失败"
     exit 1
 fi
 
-print "✅ 构建成功。"
+print "[INFO] audio.cpp 构建成功"
